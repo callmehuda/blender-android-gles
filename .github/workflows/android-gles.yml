@@ -32,6 +32,8 @@ concurrency:
 
 env:
   ANDROID_HOME: /home/runner/android-sdk
+  # NDK r30 build 14904198, matching the clang 21 prebuilt libraries.
+  ANDROID_NDK_VERSION: 30.0.14904198
   JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
   BUILD_CONFIG: ${{ inputs.config || 'lite' }}
 
@@ -90,12 +92,12 @@ jobs:
           mv /tmp/commandlinetools/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
           yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager --channel=1 \
-            "ndk;30.0.14904198-beta1" \
+          sdkmanager \
+            "ndk;30.0.14904198" \
             "platform-tools" \
             "build-tools;35.0.1" \
             "platforms;android-35"
-          ls -d "$ANDROID_HOME/ndk/30.0.14904198-beta1"
+          ls -d "$ANDROID_HOME/ndk/30.0.14904198"
           ls "$ANDROID_HOME/build-tools/35.0.1/aapt2"
 
       - name: Build APK with the OpenGL ES backend
