@@ -89,6 +89,23 @@ GHOST_Context *GHOST_WindowSDL::newDrawingContext(GHOST_TDrawingContextType type
   switch (type) {
 #ifdef WITH_OPENGL_BACKEND
     case GHOST_kDrawingContextTypeOpenGL: {
+#ifdef WITH_OPENGL_ES
+      /* Android: SDL creates the EGL surface; request an OpenGL ES 3.2 context. */
+      GHOST_Context *context = new GHOST_ContextSDL(
+          want_context_params_,
+          sdl_win_,
+          SDL_GL_CONTEXT_PROFILE_ES,
+          3,
+          2,
+          0,
+          0);
+
+      if (context->initializeDrawingContext()) {
+        return context;
+      }
+      delete context;
+      return nullptr;
+#else
       for (int minor = 6; minor >= 3; --minor) {
         GHOST_Context *context = new GHOST_ContextSDL(
             want_context_params_,
@@ -105,6 +122,7 @@ GHOST_Context *GHOST_WindowSDL::newDrawingContext(GHOST_TDrawingContextType type
         delete context;
       }
       return nullptr;
+#endif
     }
 #endif
 

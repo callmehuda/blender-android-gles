@@ -179,6 +179,9 @@ if(ANDROID)
     add_definitions(-DWITH_OPENGL_ES)
     list(APPEND PLATFORM_LINKLIBS -lEGL -lGLESv3)
   endif()
+
+  # Android logging is used by GHOST, the Vulkan backend and creator_android.
+  list(APPEND PLATFORM_LINKLIBS -llog)
 endif()
 
 # Wrapper to prefer static libraries

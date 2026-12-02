@@ -154,6 +154,14 @@ elseif(WITH_GHOST_SDL)
       intern/GHOST_ContextSDL.cc
       intern/GHOST_ContextSDL.hh
     )
+    if(ANDROID)
+      # The Linux/Android offscreen path in GHOST_SystemHeadless references the
+      # EGL context, and the GLES build uses it for offscreen contexts.
+      list(APPEND SRC
+        intern/GHOST_ContextEGL.cc
+        intern/GHOST_ContextEGL.hh
+      )
+    endif()
   endif()
   add_definitions(-DWITH_GHOST_SDL)
 

@@ -158,6 +158,25 @@ class GHOST_SystemHeadless : public GHOST_System {
 
 #if defined(WITH_OPENGL_BACKEND) && defined(__linux__)
       case GHOST_kDrawingContextTypeOpenGL: {
+#if defined(__ANDROID__)
+        /* Android: request an OpenGL ES 3.2 context through EGL. */
+        GHOST_Context *context = new GHOST_ContextEGL((GHOST_System *)this,
+                                                      context_params_offscreen,
+                                                      EGLNativeWindowType(0),
+                                                      EGLNativeDisplayType(EGL_DEFAULT_DISPLAY),
+                                                      0,
+                                                      3,
+                                                      2,
+                                                      0,
+                                                      0,
+                                                      EGL_OPENGL_ES_API);
+
+        if (context->initializeDrawingContext()) {
+          return context;
+        }
+        delete context;
+        return nullptr;
+#else
         GHOST_Context *context;
         for (int minor = 6; minor >= 3; --minor) {
           context = new GHOST_ContextEGL((GHOST_System *)this,
@@ -179,6 +198,7 @@ class GHOST_SystemHeadless : public GHOST_System {
         }
 
         return context;
+#endif
       }
 #endif
 

@@ -14,6 +14,9 @@
 
 #ifdef WITH_OPENGL_BACKEND
 #  include "GHOST_ContextSDL.hh"
+#  ifdef WITH_OPENGL_ES
+#    include "GHOST_ContextEGL.hh"
+#  endif
 #endif
 #ifdef WITH_VULKAN_BACKEND
 #  include "GHOST_ContextVK.hh"
@@ -220,6 +223,25 @@ GHOST_IContext *GHOST_SystemSDL::createOffscreenContext(GHOST_GPUSettings gpu_se
   switch (gpu_settings.context_type) {
 #ifdef WITH_OPENGL_BACKEND
     case GHOST_kDrawingContextTypeOpenGL: {
+#ifdef WITH_OPENGL_ES
+      /* Android: an EGL pbuffer context is independent of the SDL window and
+       * can be created on worker threads for shader compilation. */
+      GHOST_ContextEGL *context = new GHOST_ContextEGL(this,
+                                                       context_params_offscreen,
+                                                       nullptr,
+                                                       EGL_DEFAULT_DISPLAY,
+                                                       0,
+                                                       3,
+                                                       2,
+                                                       0,
+                                                       0,
+                                                       EGL_OPENGL_ES_API);
+      if (context->initializeDrawingContext()) {
+        return context;
+      }
+      delete context;
+      return nullptr;
+#else
       for (int minor = 6; minor >= 3; --minor) {
         GHOST_Context *context = new GHOST_ContextSDL(
             context_params_offscreen,
@@ -236,6 +258,7 @@ GHOST_IContext *GHOST_SystemSDL::createOffscreenContext(GHOST_GPUSettings gpu_se
         delete context;
       }
       return nullptr;
+#endif
     }
 #endif
 
