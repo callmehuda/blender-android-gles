@@ -122,11 +122,17 @@ jobs:
         run: |
           BLENDER_ANDROID_GLES=1 build_files/android/build_apk.sh "${BUILD_CONFIG}"
 
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          cp "${GITHUB_WORKSPACE}/../blender_build_android/android_apk_stage_${BUILD_CONFIG}/"*.apk dist/
+          ls -lh dist
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: blender-android-gles-${{ env.BUILD_CONFIG }}
-          path: ${{ github.workspace }}/../blender_build_android/android_apk_stage_${{ env.BUILD_CONFIG }}/*.apk
+          path: dist/*.apk
           if-no-files-found: error
           retention-days: 14
 
