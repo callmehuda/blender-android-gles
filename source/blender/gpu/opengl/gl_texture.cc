@@ -62,14 +62,6 @@ bool GLTexture::init_internal()
 {
   target_ = to_gl_target(type_);
 
-#ifdef WITH_OPENGL_ES
-  if (type_ & GPU_TEXTURE_1D) {
-    /* OpenGL ES 3.2 has no 1D texture targets. */
-    fprintf(stderr, "Warning: 1D textures are not supported on OpenGL ES.\n");
-    return false;
-  }
-#endif
-
   /* We need to bind once to define the texture type. */
   GLContext::state_manager_active_get()->texture_bind_temp(this);
 
@@ -79,7 +71,15 @@ bool GLTexture::init_internal()
 
   GLenum internal_format = to_gl_internal_format(format_);
   const bool is_cubemap = bool(type_ == GPU_TEXTURE_CUBE);
-  const int dimensions = (is_cubemap) ? 2 : this->dimensions_count();
+#ifdef WITH_OPENGL_ES
+  /* OpenGL ES has no 1D textures; #to_gl_target maps them to GL_TEXTURE_2D,
+   * so allocate them with height 1. */
+  const bool is_1d_as_2d = (type_ == GPU_TEXTURE_1D);
+#else
+  const bool is_1d_as_2d = false;
+#endif
+  const int dimensions = (is_cubemap || is_1d_as_2d) ? 2 : this->dimensions_count();
+  const int height = is_1d_as_2d ? 1 : h_;
 
   switch (dimensions) {
     default:
@@ -87,7 +87,7 @@ bool GLTexture::init_internal()
       glTexStorage1D(target_, mipmaps_, internal_format, w_);
       break;
     case 2:
-      glTexStorage2D(target_, mipmaps_, internal_format, w_, h_);
+      glTexStorage2D(target_, mipmaps_, internal_format, w_, height);
       break;
     case 3:
       glTexStorage3D(target_, mipmaps_, internal_format, w_, h_, d_);
@@ -336,6 +336,14 @@ void GLTexture::update_sub(int mip,
   }
 
   GLContext::state_manager_active_get()->texture_bind_temp(this);
+#ifdef WITH_OPENGL_ES
+  if (type_ == GPU_TEXTURE_1D) {
+    /* 1D textures are 2D with height 1 on OpenGL ES. */
+    glTexSubImage2D(target_, mip, offset[0], 0, extent[0], 1, gl_format, gl_type, data);
+    has_pixels_ = true;
+    return;
+  }
+#endif
   if (type_ == GPU_TEXTURE_CUBE) {
     for (int i = 0; i < extent[2]; i++) {
       GLenum target = GL_TEXTURE_CUBE_MAP_POSITIVE_X + offset[2] + i;
@@ -397,6 +405,13 @@ void GLTexture::update_sub(int offset[3],
   GLint pix_buf_handle = GLint(GPU_pixel_buffer_get_native_handle(pixbuf).handle);
   glBindBuffer(GL_PIXEL_UNPACK_BUFFER, pix_buf_handle);
 
+#ifdef WITH_OPENGL_ES
+  if (type_ == GPU_TEXTURE_1D) {
+    /* 1D textures are 2D with height 1 on OpenGL ES. */
+    glTexSubImage2D(target_, 0, offset[0], 0, extent[0], 1, gl_format, gl_type, nullptr);
+  }
+  else
+#endif
   switch (dimensions) {
     default:
     case 1:
@@ -577,7 +592,12 @@ void GLTexture::read(int mip, eGPUDataFormat type, void *data)
   const int3 extent = mip_size_get(mip);
 
 #ifdef WITH_OPENGL_ES
-  const size_t slice_size = texture_size / max_ii(1, extent.z);
+  /* Clamp the per-slice size: 1D textures report zero height/depth, and on ES
+   * they are stored as 2D textures with height 1. */
+  const int read_w = max_ii(1, extent.x);
+  const int read_h = max_ii(1, extent.y);
+  const int read_d = max_ii(1, extent.z);
+  const size_t slice_size = texture_size / read_d;
   if (!gles_read_texture(tex_id_,
                          target_,
                          mip,
@@ -585,9 +605,9 @@ void GLTexture::read(int mip, eGPUDataFormat type, void *data)
                          0,
                          0,
                          0,
-                         extent.x,
-                         extent.y,
-                         extent.z,
+                         read_w,
+                         read_h,
+                         read_d,
                          gl_format,
                          gl_type,
                          slice_size,

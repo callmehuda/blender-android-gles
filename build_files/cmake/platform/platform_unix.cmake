@@ -172,6 +172,12 @@ if(ANDROID)
   message(STATUS "Android config: ${BLENDER_ANDROID_CONFIG}")
   include("${CMAKE_SOURCE_DIR}/build_files/android/android_features_${BLENDER_ANDROID_CONFIG}.cmake")
 
+  if(WITH_GHOST_ANDROID)
+    # Global so creator.cc (GHOST_android_launch) and the window manager agree
+    # with the GHOST backend, the way platform_android.cmake used to declare it.
+    add_definitions(-DWITH_GHOST_ANDROID)
+  endif()
+
   if(WITH_OPENGL_ES)
     # OpenGL ES 3.2 profile: EGL supplies the context and surface, GLESv3
     # comes from the NDK sysroot. The Vulkan path stays intact alongside it.

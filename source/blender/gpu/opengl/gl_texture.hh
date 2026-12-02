@@ -160,9 +160,18 @@ inline GLenum to_gl_target(GPUTextureType type)
 {
   switch (type) {
     case GPU_TEXTURE_1D:
+#ifdef WITH_OPENGL_ES
+      /* OpenGL ES has no 1D textures; allocate them as 2D with height 1. */
+      return GL_TEXTURE_2D;
+#else
       return GL_TEXTURE_1D;
+#endif
     case GPU_TEXTURE_1D_ARRAY:
+#ifdef WITH_OPENGL_ES
+      return GL_TEXTURE_2D_ARRAY;
+#else
       return GL_TEXTURE_1D_ARRAY;
+#endif
     case GPU_TEXTURE_2D:
       return GL_TEXTURE_2D;
     case GPU_TEXTURE_2D_ARRAY:

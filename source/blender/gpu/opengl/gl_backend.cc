@@ -675,7 +675,12 @@ void GLBackend::capabilities_init()
   glGetIntegerv(GL_MAX_ELEMENTS_INDICES, &GCaps.max_batch_indices);
   glGetIntegerv(GL_MAX_ELEMENTS_VERTICES, &GCaps.max_batch_vertices);
   glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &GCaps.max_vertex_attribs);
+#ifdef WITH_OPENGL_ES
+  /* OpenGL ES has no GL_MAX_VARYING_FLOATS; components is the equivalent. */
+  glGetIntegerv(GL_MAX_VARYING_COMPONENTS, &GCaps.max_varying_floats);
+#else
   glGetIntegerv(GL_MAX_VARYING_FLOATS, &GCaps.max_varying_floats);
+#endif
   glGetIntegerv(GL_MAX_IMAGE_UNITS, &GCaps.max_images);
 
   glGetIntegerv(GL_NUM_EXTENSIONS, &GCaps.extensions_len);

@@ -341,15 +341,21 @@ if(WITH_PYTHON_MODULE)
   endif()
 
 elseif(ANDROID)
-  list(APPEND SRC
-    creator_android.cc
-  )
-  list(APPEND LIB
-    bf::dependencies::optional::sdl
-  )
+  if(WITH_GHOST_SDL)
+    # SDL flavor: SDLActivity loads libblender.so and calls the SDL main entry
+    # point in creator_android.cc. Requires an APK that packages
+    # org.libsdl.app.SDLActivity (the default APK does not).
+    list(APPEND SRC
+      creator_android.cc
+    )
+    list(APPEND LIB
+      bf::dependencies::optional::sdl
+    )
+  endif()
 
-  # Creates `libblender.so`, loaded by SDLActivity from the APK, which then calls
-  # the Android specific SDL main entry point in creator_android.cc.
+  # Creates `libblender.so`. In the default NativeActivity flavor the glue
+  # (ANativeActivity_onCreate, from intern/ghost) calls GHOST_android_launch in
+  # creator.cc; in the SDL flavor SDLActivity calls SDL_main instead.
   add_library(blender SHARED ${SRC})
 else()
   add_executable(blender ${EXETYPE} ${SRC})

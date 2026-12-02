@@ -339,16 +339,16 @@ option(WITH_HARU "Enable features relying on Libharu (Grease Pencil PDF export)"
 option(WITH_GHOST_DEBUG "Enable debugging output for the GHOST library" OFF)
 mark_as_advanced(WITH_GHOST_DEBUG)
 
-if(ANDROID)
-  # Currently SDL is the only supported GHOST backend for Android, unconditionally enable.
-  set(WITH_GHOST_SDL ON)
-else()
-  option(WITH_GHOST_SDL "\
+# The APK's Java side is a NativeActivity (build_files/android/apk), so on
+# Android the default windowing backend is WITH_GHOST_ANDROID below. The SDL
+# flavor (creator_android.cc, loaded by SDLActivity) stays available for builds
+# that package org.libsdl.app.SDLActivity themselves; linking libSDL3 into the
+# NativeActivity APK aborts in JNI_OnLoad looking for that class.
+option(WITH_GHOST_SDL "\
 Enable building Blender against SDL for windowing rather than the native APIs"
-    OFF
-  )
-  mark_as_advanced(WITH_GHOST_SDL)
-endif()
+  OFF
+)
+mark_as_advanced(WITH_GHOST_SDL)
 
 # Android windowing backend (NativeActivity + Vulkan). Auto-on when the NDK
 # toolchain sets ANDROID. See build_files/android/README.md.
