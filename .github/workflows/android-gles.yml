@@ -125,7 +125,9 @@ jobs:
       - name: Collect APK
         run: |
           mkdir -p dist
-          cp "${GITHUB_WORKSPACE}/../blender_build_android/android_apk_stage_${BUILD_CONFIG}/"*.apk dist/
+          # package.sh also leaves the unsigned base.apk intermediate in the
+          # staging directory; only publish the aligned, signed APK.
+          cp "${GITHUB_WORKSPACE}/../blender_build_android/android_apk_stage_${BUILD_CONFIG}/blender-"*.apk dist/
           ls -lh dist
 
       - name: Upload APK artifact
