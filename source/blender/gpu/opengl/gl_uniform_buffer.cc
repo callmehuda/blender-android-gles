@@ -16,6 +16,8 @@
 #include "gl_texture.hh"
 #include "gl_uniform_buffer.hh"
 
+#include "gpu_gles_compat.hh"
+
 namespace blender::gpu {
 
 /* -------------------------------------------------------------------- */
@@ -80,11 +82,7 @@ void GLUniformBuf::clear_to_zero()
   else {
     /* WATCH(@fclem): This should be ok since we only use clear outside of drawing functions. */
     glBindBuffer(GL_UNIFORM_BUFFER, ubo_id_);
-    glClearBufferData(GL_UNIFORM_BUFFER,
-                      to_gl_internal_format(internal_format),
-                      to_gl_data_format(internal_format),
-                      to_gl(data_format),
-                      &data);
+    gles::clear_buffer_data(GL_UNIFORM_BUFFER, size_in_bytes_, 0);
     glBindBuffer(GL_UNIFORM_BUFFER, 0);
   }
 }

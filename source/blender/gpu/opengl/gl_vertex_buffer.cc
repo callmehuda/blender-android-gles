@@ -10,6 +10,8 @@
 
 #include "gl_context.hh"
 
+#include "gpu_gles_compat.hh"
+
 #include "gl_vertex_buffer.hh"
 
 namespace blender::gpu {
@@ -112,7 +114,7 @@ void GLVertBuf::bind_as_texture(uint binding)
 void GLVertBuf::read(void *data) const
 {
   BLI_assert(is_active());
-  void *result = glMapBuffer(GL_ARRAY_BUFFER, GL_READ_ONLY);
+  void *result = gles::map_buffer_read(GL_ARRAY_BUFFER, size_used_get());
   memcpy(data, result, size_used_get());
   glUnmapBuffer(GL_ARRAY_BUFFER);
 }

@@ -7,6 +7,7 @@
  */
 
 #include <cstdint>
+#include <cstdio>
 #include <string>
 
 #include "BLI_assert.hh"
@@ -25,6 +26,8 @@
 #include "gl_debug.hh"
 #include "gl_state.hh"
 #include "gpu_texture_private.hh"
+
+#include "gpu_gles_compat.hh"
 
 #include "gl_texture.hh"
 
@@ -58,6 +61,14 @@ GLTexture::~GLTexture()
 bool GLTexture::init_internal()
 {
   target_ = to_gl_target(type_);
+
+#ifdef WITH_OPENGL_ES
+  if (type_ & GPU_TEXTURE_1D) {
+    /* OpenGL ES 3.2 has no 1D texture targets. */
+    fprintf(stderr, "Warning: 1D textures are not supported on OpenGL ES.\n");
+    return false;
+  }
+#endif
 
   /* We need to bind once to define the texture type. */
   GLContext::state_manager_active_get()->texture_bind_temp(this);
@@ -120,6 +131,16 @@ bool GLTexture::init_internal(VertBuf *vbo)
 
 bool GLTexture::init_internal(gpu::Texture *src, bool use_stencil)
 {
+#ifdef WITH_OPENGL_ES
+  /* OpenGL ES 3.2 has no `glTextureView()`. Fall back to a standalone texture
+   * so callers still get a valid object; view aliasing is unsupported. */
+  fprintf(stderr,
+          "Warning: Texture views are not supported on OpenGL ES; using a "
+          "standalone texture instead.\n");
+  (void)src;
+  (void)use_stencil;
+  return this->init_internal();
+#else
   const GLTexture *gl_src = static_cast<const GLTexture *>(src);
   GLenum internal_format = to_gl_internal_format(format_);
   target_ = to_gl_target(type_);
@@ -141,6 +162,7 @@ bool GLTexture::init_internal(gpu::Texture *src, bool use_stencil)
   }
 
   return true;
+#endif
 }
 
 /** \} */
@@ -480,6 +502,67 @@ void GLTexture::copy_to(Texture *dst_, IndexRange mip_levels)
   has_pixels_ = true;
 }
 
+#ifdef WITH_OPENGL_ES
+/**
+ * OpenGL ES 3.2 has no `glGetTextureSubImage()`. Read the texture through a
+ * scratch framebuffer instead, one slice at a time, which covers the 2D,
+ * array, cube and 3D cases the readback callers use.
+ */
+static bool gles_read_texture(GLuint tex_id,
+                              GLenum target,
+                              int mip,
+                              int layer_start,
+                              int x,
+                              int y,
+                              int z,
+                              int w,
+                              int h,
+                              int d,
+                              GLenum format,
+                              GLenum type,
+                              size_t slice_size,
+                              void *data)
+{
+  const bool is_depth = (format == GL_DEPTH_COMPONENT);
+  const GLenum attachment = is_depth ? GL_DEPTH_ATTACHMENT : GL_COLOR_ATTACHMENT0;
+
+  GLint previous_read_fbo = 0;
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &previous_read_fbo);
+
+  GLuint fbo = 0;
+  glGenFramebuffers(1, &fbo);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo);
+
+  bool ok = true;
+  const int slice_count = max_ii(1, d);
+  for (int i = 0; i < slice_count && ok; i++) {
+    if (target == GL_TEXTURE_CUBE_MAP) {
+      glFramebufferTexture2D(GL_READ_FRAMEBUFFER,
+                             attachment,
+                             GL_TEXTURE_CUBE_MAP_POSITIVE_X + layer_start + i,
+                             tex_id,
+                             mip);
+    }
+    else if (ELEM(target, GL_TEXTURE_3D, GL_TEXTURE_2D_ARRAY, GL_TEXTURE_CUBE_MAP_ARRAY)) {
+      glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, attachment, tex_id, mip, layer_start + i);
+    }
+    else {
+      glFramebufferTexture2D(GL_READ_FRAMEBUFFER, attachment, target, tex_id, mip);
+    }
+
+    if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+      ok = false;
+      break;
+    }
+    glReadPixels(x, y, w, h, format, type, static_cast<uint8_t *>(data) + slice_size * i);
+  }
+
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, previous_read_fbo);
+  glDeleteFramebuffers(1, &fbo);
+  return ok;
+}
+#endif
+
 void GLTexture::read(int mip, eGPUDataFormat type, void *data)
 {
   BLI_assert(!(format_flag_ & GPU_FORMAT_COMPRESSED));
@@ -492,6 +575,30 @@ void GLTexture::read(int mip, eGPUDataFormat type, void *data)
   GLenum gl_type = to_gl(type);
 
   const int3 extent = mip_size_get(mip);
+
+#ifdef WITH_OPENGL_ES
+  const size_t slice_size = texture_size / max_ii(1, extent.z);
+  if (!gles_read_texture(tex_id_,
+                         target_,
+                         mip,
+                         view_layer_start_,
+                         0,
+                         0,
+                         0,
+                         extent.x,
+                         extent.y,
+                         extent.z,
+                         gl_format,
+                         gl_type,
+                         slice_size,
+                         data))
+  {
+    fprintf(stderr,
+            "Warning: Failed to read back texture '%s' on OpenGL ES.\n",
+            name_.c_str());
+  }
+  return;
+#endif
 
   if (is_texture_view() && format_get() == source_texture_->format_get()) {
     /* Read from the source texture, since OpenGL drivers don't seem to handle dimensions well,
@@ -533,6 +640,11 @@ void GLTexture::read(int mip, eGPUDataFormat type, void *data)
 
 void GLTexture::swizzle_set(const char swizzle[4])
 {
+#ifdef WITH_OPENGL_ES
+  /* OpenGL ES 3.2 has no texture swizzle support. Channel-swizzled uploads
+   * are therefore not supported on the ES profile. */
+  (void)swizzle;
+#else
   GLint gl_swizzle[4] = {GLint(swizzle_to_gl(swizzle[0])),
                          GLint(swizzle_to_gl(swizzle[1])),
                          GLint(swizzle_to_gl(swizzle[2])),
@@ -544,6 +656,7 @@ void GLTexture::swizzle_set(const char swizzle[4])
     GLContext::state_manager_active_get()->texture_bind_temp(this);
     glTexParameteriv(target_, GL_TEXTURE_SWIZZLE_RGBA, gl_swizzle);
   }
+#endif
 }
 
 void GLTexture::stencil_texture_mode_set(bool use_stencil)
@@ -780,6 +893,12 @@ bool GLTexture::proxy_check(int mip)
     }
   }
 
+#ifdef WITH_OPENGL_ES
+  /* OpenGL ES has no proxy texture targets; the manual checks above cover
+   * everything that can be validated before allocation. */
+  return true;
+#endif
+
   if (GPU_type_matches(GPU_DEVICE_ATI, GPU_OS_WIN, GPU_DRIVER_ANY) ||
       GPU_type_matches(GPU_DEVICE_ATI, GPU_OS_UNIX, GPU_DRIVER_OFFICIAL))
   {
@@ -904,7 +1023,7 @@ void *GLPixelBuffer::map()
   }
 
   glBindBuffer(GL_PIXEL_UNPACK_BUFFER, gl_id_);
-  void *ptr = glMapBuffer(GL_PIXEL_UNPACK_BUFFER, GL_WRITE_ONLY);
+  void *ptr = gles::map_buffer_write(GL_PIXEL_UNPACK_BUFFER, size_);
   BLI_assert(ptr);
   return ptr;
 }

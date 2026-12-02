@@ -11,6 +11,9 @@
 
 #include "GHOST_AndroidMemoryTier.hh"
 
+#ifdef WITH_OPENGL_BACKEND
+#  include "GHOST_ContextEGL.hh"
+#endif
 #include "GHOST_ContextVK.hh"
 #include "GHOST_Event.hh"
 #include "GHOST_EventButton.hh"
@@ -187,6 +190,28 @@ GHOST_IWindow *GHOST_SystemAndroid::createWindow(const char *title,
 
 GHOST_IContext *GHOST_SystemAndroid::createOffscreenContext(GHOST_GPUSettings gpu_settings)
 {
+#ifdef WITH_OPENGL_BACKEND
+  if (gpu_settings.context_type == GHOST_kDrawingContextTypeOpenGL) {
+    /* Offscreen OpenGL ES 3.2 context backed by a pbuffer surface. */
+    const GHOST_ContextParams context_params = GHOST_CONTEXT_PARAMS_FROM_GPU_SETTINGS(gpu_settings);
+    GHOST_ContextEGL *context = new GHOST_ContextEGL(this,
+                                                     context_params,
+                                                     nullptr,
+                                                     EGL_DEFAULT_DISPLAY,
+                                                     0,
+                                                     3,
+                                                     2,
+                                                     0,
+                                                     0,
+                                                     EGL_OPENGL_ES_API);
+    if (context->initializeDrawingContext() == GHOST_kSuccess) {
+      return context;
+    }
+    delete context;
+    /* Do not fall through to Vulkan: the requested backend is OpenGL ES. */
+    return nullptr;
+  }
+#endif
 #ifdef WITH_VULKAN_BACKEND
   const GHOST_ContextParams context_params = GHOST_CONTEXT_PARAMS_FROM_GPU_SETTINGS(gpu_settings);
   GHOST_Context *context = new GHOST_ContextVK(

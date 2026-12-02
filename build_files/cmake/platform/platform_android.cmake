@@ -211,7 +211,15 @@ set(WITH_GHOST_SDL OFF)
 # on declares a dependency target that links SDL3::SDL3, which is never found.
 set(WITH_SDL OFF)
 set(WITH_X11 OFF)
-set(WITH_OPENGL_BACKEND OFF)
+if(WITH_OPENGL_ES)
+  # OpenGL ES 3.2 profile: EGL supplies the context and surface, GLESv3 comes
+  # from the NDK sysroot. The Vulkan build path stays intact alongside it.
+  set(WITH_OPENGL_BACKEND ON)
+  add_definitions(-DWITH_OPENGL_ES)
+  list(APPEND PLATFORM_LINKLIBS -lEGL -lGLESv3)
+else()
+  set(WITH_OPENGL_BACKEND OFF)
+endif()
 set(WITH_GHOST_XDND OFF)
 set(WITH_AUDASPACE ON)
 set(WITH_COREAUDIO OFF)

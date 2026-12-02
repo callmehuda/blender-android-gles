@@ -273,6 +273,43 @@ GHOST_TSuccess GHOST_ContextEGL::getSwapInterval(int &interval_out)
   return GHOST_kSuccess;
 }
 
+GHOST_TSuccess GHOST_ContextEGL::setNativeWindow(EGLNativeWindowType native_window)
+{
+  if (display_ == EGL_NO_DISPLAY) {
+    return GHOST_kFailure;
+  }
+
+  /* The previous surface refers to a native window that is about to go away.
+   * Unbind it first: destroying a surface that is still current is undefined
+   * behavior on some EGL implementations. */
+  if (surface_ != EGL_NO_SURFACE) {
+    if (context_ == ::eglGetCurrentContext()) {
+      EGL_CHK(::eglMakeCurrent(display_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
+    }
+    EGL_CHK(::eglDestroySurface(display_, surface_));
+    surface_ = EGL_NO_SURFACE;
+  }
+
+  native_window_ = native_window;
+  surface_from_native_window_ = native_window != 0;
+
+  if (native_window_ != 0) {
+    surface_ = ::eglCreateWindowSurface(display_, config_, native_window_, nullptr);
+    if (!EGL_CHK(surface_ != EGL_NO_SURFACE)) {
+      return GHOST_kFailure;
+    }
+    if (context_ != EGL_NO_CONTEXT) {
+      bindAPI(api_);
+      if (!EGL_CHK(::eglMakeCurrent(display_, surface_, surface_, context_))) {
+        return GHOST_kFailure;
+      }
+      active_context_ = this;
+    }
+  }
+
+  return GHOST_kSuccess;
+}
+
 EGLDisplay GHOST_ContextEGL::getDisplay() const
 {
   return display_;

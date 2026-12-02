@@ -1017,12 +1017,24 @@ Requires internet access."
 mark_as_advanced(WITH_TRACY)
 
 
+# OpenGL ES (Android): builds the OpenGL backend as an OpenGL ES 3.2
+# compatibility profile, using EGL for context and surface management.
+option(WITH_OPENGL_ES "Enable OpenGL ES 3.2 as graphics backend (Android)" OFF)
+mark_as_advanced(WITH_OPENGL_ES)
+
 # OpenGL
-if(NOT (APPLE OR ANDROID))
+if(NOT (APPLE OR (ANDROID AND NOT WITH_OPENGL_ES)))
   option(WITH_OPENGL_BACKEND "Enable OpenGL support as graphics backend" ON)
   mark_as_advanced(WITH_OPENGL_BACKEND)
 else()
   set(WITH_OPENGL_BACKEND OFF)
+endif()
+
+if(WITH_OPENGL_ES)
+  if(NOT ANDROID)
+    message(FATAL_ERROR "WITH_OPENGL_ES is only supported on Android.")
+  endif()
+  set(WITH_OPENGL_BACKEND ON)
 endif()
 
 # Vulkan

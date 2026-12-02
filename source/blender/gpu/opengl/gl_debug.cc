@@ -378,6 +378,12 @@ void GLContext::debug_group_begin(const char *name, int index)
     glPushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, index, -1, name);
   }
 
+#ifdef WITH_OPENGL_ES
+  /* OpenGL ES 3.2 has no timestamp queries (glQueryCounter and
+   * glGetQueryObjectui64v); GPU profiling is unavailable. */
+  return;
+#endif
+
   if (!G.profile_gpu) {
     return;
   }
@@ -405,6 +411,10 @@ void GLContext::debug_group_end()
     glPopDebugGroup();
   }
 
+#ifdef WITH_OPENGL_ES
+  return;
+#endif
+
   if (!G.profile_gpu) {
     return;
   }
@@ -426,6 +436,11 @@ void GLContext::debug_group_end()
 
 void GLContext::process_frame_timings()
 {
+#ifdef WITH_OPENGL_ES
+  /* GPU profiling is unsupported, see #debug_group_begin(). */
+  return;
+#endif
+
   if (!G.profile_gpu) {
     return;
   }

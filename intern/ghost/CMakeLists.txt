@@ -194,6 +194,15 @@ elseif(WITH_GHOST_ANDROID AND ANDROID)
   )
   add_definitions(-DWITH_GHOST_ANDROID)
 
+  if(WITH_OPENGL_BACKEND)
+    # EGL context and surface management for the OpenGL ES backend.
+    list(APPEND SRC
+      intern/GHOST_ContextEGL.cc
+
+      intern/GHOST_ContextEGL.hh
+    )
+  endif()
+
   # NativeActivity glue ships with the NDK as source.
   list(APPEND SRC
     ${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c

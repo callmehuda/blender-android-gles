@@ -214,6 +214,9 @@ enum eUserPref_GPUBackendType : short {
   USER_GPU_BACKEND_VULKAN = 1 << 3,
 #ifdef __APPLE__
   USER_GPU_BACKEND_DEFAULT = USER_GPU_BACKEND_METAL,
+#elif defined(__ANDROID__) && defined(WITH_OPENGL_ES)
+  /* OpenGL ES builds default to the ES profile; Vulkan stays selectable. */
+  USER_GPU_BACKEND_DEFAULT = USER_GPU_BACKEND_OPENGL,
 #elif defined(WIN32) && (defined(_M_ARM64) || defined(__aarch64__))
   USER_GPU_BACKEND_DEFAULT = USER_GPU_BACKEND_OPENGL,
 #else

@@ -17,6 +17,8 @@
 #include "gl_framebuffer.hh"
 #include "gl_texture.hh"
 
+#include "gpu_gles_compat.hh"
+
 #include "gl_state.hh"
 
 namespace blender::gpu {
@@ -28,8 +30,10 @@ namespace blender::gpu {
 GLStateManager::GLStateManager()
 {
   /* Set other states that never change. */
+#ifndef WITH_OPENGL_ES
   glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
   glEnable(GL_MULTISAMPLE);
+#endif
 
   glDisable(GL_DITHER);
 
@@ -134,6 +138,10 @@ void GLStateManager::set_mutable_state(const GPUStateMutable &state)
 
   /* TODO: remove, should be uniform. */
   if (float_as_uint(changed.point_size) != 0) {
+#ifdef WITH_OPENGL_ES
+    /* OpenGL ES has no glPointSize(); point size comes from gl_PointSize in
+     * the vertex shader, which is always enabled on ES. */
+#else
     if (state.point_size > 0.0f) {
       glEnable(GL_PROGRAM_POINT_SIZE);
     }
@@ -141,6 +149,7 @@ void GLStateManager::set_mutable_state(const GPUStateMutable &state)
       glDisable(GL_PROGRAM_POINT_SIZE);
       glPointSize(fabsf(state.point_size));
     }
+#endif
   }
 
   if (float_as_uint(changed.line_width) != 0) {
@@ -266,12 +275,18 @@ void GLStateManager::set_stencil_mask(const GPUStencilTest test, const GPUStateM
 
 void GLStateManager::set_clip_distances(const int new_dist_len, const int old_dist_len)
 {
+#ifdef WITH_OPENGL_ES
+  /* OpenGL ES 3.2 has no clip-distance varyings. */
+  (void)new_dist_len;
+  (void)old_dist_len;
+#else
   for (int i = 0; i < new_dist_len; i++) {
     glEnable(GL_CLIP_DISTANCE0 + i);
   }
   for (int i = new_dist_len; i < old_dist_len; i++) {
     glDisable(GL_CLIP_DISTANCE0 + i);
   }
+#endif
 }
 
 void GLStateManager::set_facing(const bool invert)
@@ -292,13 +307,22 @@ void GLStateManager::set_backface_culling(const GPUFaceCullTest test)
 
 void GLStateManager::set_provoking_vert(const GPUProvokingVertex vert)
 {
+#ifdef WITH_OPENGL_ES
+  /* OpenGL ES only supports the last-vertex convention. */
+  gles::provoking_vertex(vert == GPU_VERTEX_FIRST);
+#else
   GLenum value = (vert == GPU_VERTEX_FIRST) ? GL_FIRST_VERTEX_CONVENTION :
                                               GL_LAST_VERTEX_CONVENTION;
   glProvokingVertex(value);
+#endif
 }
 
 void GLStateManager::set_clip_control(const bool enable)
 {
+#ifdef WITH_OPENGL_ES
+  /* OpenGL ES 3.2 has no clip control; use EXT_clip_control when available. */
+  gles::clip_control(enable);
+#else
   if (enable) {
     /* Match Vulkan and Metal by default. */
     glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
@@ -306,6 +330,7 @@ void GLStateManager::set_clip_control(const bool enable)
   else {
     glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
   }
+#endif
 }
 
 void GLStateManager::set_blend(const GPUBlend value)

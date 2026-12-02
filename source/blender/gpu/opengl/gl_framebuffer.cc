@@ -15,6 +15,8 @@
 #include "gl_state.hh"
 #include "gl_texture.hh"
 
+#include "gpu_gles_compat.hh"
+
 #include "gl_framebuffer.hh"
 
 namespace blender::gpu {
@@ -388,7 +390,7 @@ void GLFrameBuffer::bind(bool enabled_srgb)
     glBindFramebuffer(GL_FRAMEBUFFER, fbo_id_);
     /* Internal frame-buffers have only one color output and needs to be set every time. */
     if (immutable_ && fbo_id_ == 0) {
-      glDrawBuffer(gl_attachments_[0]);
+      gles::draw_buffer(gl_attachments_[0]);
     }
   }
 
@@ -460,7 +462,11 @@ void GLFrameBuffer::clear(GPUFrameBufferBits buffers,
   }
   if (buffers & GPU_DEPTH_BIT) {
     GPU_depth_mask(true);
+#ifdef WITH_OPENGL_ES
+    glClearDepthf(clear_depth);
+#else
     glClearDepth(clear_depth);
+#endif
   }
   if (buffers & GPU_STENCIL_BIT) {
     GPU_stencil_write_mask_set(0xFFu);
@@ -500,7 +506,11 @@ void GLFrameBuffer::clear_attachment(GPUAttachmentType type, const double4 clear
   context_->state_manager->apply_state();
 
   if (ELEM(type, GPU_FB_DEPTH_ATTACHMENT, GPU_FB_DEPTH_STENCIL_ATTACHMENT)) {
+#ifdef WITH_OPENGL_ES
+    glClearDepthf(float(clear_value.x));
+#else
     glClearDepth(float(clear_value.x));
+#endif
     glClear(to_gl(GPU_DEPTH_BIT));
   }
   else {
@@ -601,7 +611,7 @@ void GLFrameBuffer::blit_to(
     BLI_assert(src->gl_attachments_[src_slot] != GL_NONE);
     BLI_assert(dst->gl_attachments_[dst_slot] != GL_NONE);
     glReadBuffer(src->gl_attachments_[src_slot]);
-    glDrawBuffer(dst->gl_attachments_[dst_slot]);
+    gles::draw_buffer(dst->gl_attachments_[dst_slot]);
   }
 
   context_->state_manager->apply_state();

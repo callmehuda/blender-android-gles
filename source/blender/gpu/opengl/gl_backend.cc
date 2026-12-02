@@ -220,7 +220,12 @@ void GLBackend::platform_init()
   }
 
   /* Detect support level */
+#ifdef WITH_OPENGL_ES
+  /* The OpenGL ES 3.2 compatibility profile is the minimum supported version. */
+  if (!(epoxy_gl_version() >= 32)) {
+#else
   if (!(epoxy_gl_version() >= 43)) {
+#endif
     support_level = GPU_SUPPORT_LEVEL_UNSUPPORTED;
   }
   else {
@@ -320,6 +325,8 @@ void GLBackend::platform_init()
       support_level = GPU_SUPPORT_LEVEL_UNSUPPORTED;
     }
 
+#ifndef WITH_OPENGL_ES
+    /* Desktop OpenGL extensions that are core in OpenGL ES 3.2. */
     if (!epoxy_has_gl_extension("GL_ARB_shader_draw_parameters")) {
       std::cout << "Error: The OpenGL implementation doesn't support ARB_shader_draw_parameters\n";
       support_level = GPU_SUPPORT_LEVEL_UNSUPPORTED;
@@ -334,6 +341,7 @@ void GLBackend::platform_init()
       std::cout << "Error: The OpenGL implementation doesn't support ARB_get_texture_sub_image\n";
       support_level = GPU_SUPPORT_LEVEL_UNSUPPORTED;
     }
+#endif
   }
 
   /* Compute shaders have some issues with those versions (see #94936). */
@@ -653,7 +661,11 @@ bool GLContext::unused_fb_slot_workaround = false;
 
 void GLBackend::capabilities_init()
 {
+#ifdef WITH_OPENGL_ES
+  BLI_assert(epoxy_gl_version() >= 32);
+#else
   BLI_assert(epoxy_gl_version() >= 33);
+#endif
   /* Common Capabilities. */
   glGetIntegerv(GL_MAX_TEXTURE_SIZE, &GCaps.max_texture_size);
   glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS, &GCaps.max_texture_layers);
@@ -735,12 +747,30 @@ void GLBackend::capabilities_init()
   /* Disabled until it is proven to work. */
   GLContext::framebuffer_fetch_support = false;
 
+#ifdef WITH_OPENGL_ES
+  /* OpenGL ES 3.2 capability profile. Features without an ES 3.2 equivalent
+   * are reported as unsupported so the callers take their fallback paths. */
+  GLContext::multi_bind_support = false;
+  GLContext::multi_bind_image_support = false;
+  GLContext::texture_barrier_support = false;
+  GLContext::derivative_control_support = false;
+  /* Depth-stencil texturing is core in OpenGL ES 3.2. */
+  GLContext::stencil_texturing_support = true;
+  /* There is no `glTextureView()` on OpenGL ES. Use the backend-agnostic
+   * texture pool, which does not alias textures. */
+  GCaps.texture_pool_workaround = true;
+#endif
+
   detect_workarounds();
 
 #if BLI_SUBPROCESS_SUPPORT
   GCaps.use_subprocess_shader_compilations = U.shader_compilation_method ==
                                              USER_SHADER_COMPILE_SUBPROCESS;
 #else
+  GCaps.use_subprocess_shader_compilations = false;
+#endif
+#ifdef WITH_OPENGL_ES
+  /* Shader compilation in a subprocess is not supported on the ES profile. */
   GCaps.use_subprocess_shader_compilations = false;
 #endif
   if (G.debug & G_DEBUG_GPU_RENDERDOC) {

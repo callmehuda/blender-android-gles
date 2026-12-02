@@ -155,6 +155,32 @@ if(DEFINED LIBDIR)
   set(Ktx_ROOT ${LIBDIR}/ktx)
 endif()
 
+if(ANDROID)
+  # Android build configuration.
+  #
+  # `platform_android.cmake` is the documented platform glue, but the root
+  # project no longer includes it after an upstream merge. Apply the parts the
+  # target build needs here, so the feature set matches the host codegen tools
+  # (which are configured with the same `android_features_<config>.cmake`).
+  if(NOT DEFINED BLENDER_ANDROID_CONFIG)
+    if(DEFINED ENV{BLENDER_ANDROID_CONFIG})
+      set(BLENDER_ANDROID_CONFIG $ENV{BLENDER_ANDROID_CONFIG})
+    else()
+      set(BLENDER_ANDROID_CONFIG full)
+    endif()
+  endif()
+  message(STATUS "Android config: ${BLENDER_ANDROID_CONFIG}")
+  include("${CMAKE_SOURCE_DIR}/build_files/android/android_features_${BLENDER_ANDROID_CONFIG}.cmake")
+
+  if(WITH_OPENGL_ES)
+    # OpenGL ES 3.2 profile: EGL supplies the context and surface, GLESv3
+    # comes from the NDK sysroot. The Vulkan path stays intact alongside it.
+    message(STATUS "Android: OpenGL ES 3.2 backend enabled")
+    add_definitions(-DWITH_OPENGL_ES)
+    list(APPEND PLATFORM_LINKLIBS -lEGL -lGLESv3)
+  endif()
+endif()
+
 # Wrapper to prefer static libraries
 #
 # NOTE: must be a macro, forwards `${ARGV}` to `find_package()`/`find_package_static()`

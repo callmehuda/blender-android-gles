@@ -101,6 +101,14 @@ class GHOST_ContextEGL : public GHOST_Context {
    */
   GHOST_TSuccess getSwapInterval(int &interval_out) override;
 
+  /**
+   * Replace the native window backing the EGL surface. Used on Android, where
+   * the platform recreates the surface on resume, resize and rotation.
+   * \param native_window: The new native window, or null to release the surface.
+   * \return A boolean success indicator.
+   */
+  GHOST_TSuccess setNativeWindow(EGLNativeWindowType native_window);
+
   EGLDisplay getDisplay() const;
 
   EGLConfig getConfig() const;

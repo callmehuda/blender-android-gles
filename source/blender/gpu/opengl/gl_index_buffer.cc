@@ -8,6 +8,8 @@
 
 #include "gl_context.hh"
 
+#include "gpu_gles_compat.hh"
+
 #include "gl_index_buffer.hh"
 
 namespace blender::gpu {
@@ -77,7 +79,7 @@ void GLIndexBuf::bind_as_ssbo(uint binding)
 void GLIndexBuf::read(uint32_t *data) const
 {
   BLI_assert(is_active());
-  const void *buffer = glMapBuffer(GL_ELEMENT_ARRAY_BUFFER, GL_READ_ONLY);
+  const void *buffer = gles::map_buffer_read(GL_ELEMENT_ARRAY_BUFFER, size_get());
   memcpy(data, buffer, size_get());
   glUnmapBuffer(GL_ELEMENT_ARRAY_BUFFER);
 }

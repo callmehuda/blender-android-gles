@@ -1047,6 +1047,15 @@ static StringRefNull glsl_patch_vertex_get()
   static std::string patch = []() {
     std::stringstream ss;
     /* Version need to go first. */
+#ifdef WITH_OPENGL_ES
+    ss << "#version 320 es\n";
+    ss << "precision highp float;\n";
+    ss << "precision highp int;\n";
+    /* OpenGL ES 3.2 has no GL_ARB_shader_draw_parameters. Base-instance
+     * indexing is deprecated in Blender; the instance index still works. */
+    ss << "#define gpu_BaseInstance (0)\n";
+    ss << "#define GPU_ARB_clip_control\n";
+#else
     ss << "#version 430\n";
 
     /* Enable extensions for features that are not part of our base GLSL version
@@ -1058,6 +1067,7 @@ static StringRefNull glsl_patch_vertex_get()
       ss << "#define gpu_BaseInstance gl_BaseInstanceARB\n";
       ss << "#define GPU_ARB_clip_control\n";
     }
+#endif
     if (GLContext::layered_rendering_support) {
       ss << "#extension GL_ARB_shader_viewport_layer_array: enable\n";
     }
@@ -1094,7 +1104,13 @@ static StringRefNull glsl_patch_geometry_get()
   static std::string patch = []() {
     std::stringstream ss;
     /* Version need to go first. */
+#ifdef WITH_OPENGL_ES
+    ss << "#version 320 es\n";
+    ss << "precision highp float;\n";
+    ss << "precision highp int;\n";
+#else
     ss << "#version 430\n";
+#endif
 
     if (GLContext::native_barycentric_support) {
       ss << "#extension GL_AMD_shader_explicit_vertex_parameter: enable\n";
@@ -1121,7 +1137,13 @@ static StringRefNull glsl_patch_fragment_get()
   static std::string patch = []() {
     std::stringstream ss;
     /* Version need to go first. */
+#ifdef WITH_OPENGL_ES
+    ss << "#version 320 es\n";
+    ss << "precision highp float;\n";
+    ss << "precision highp int;\n";
+#else
     ss << "#version 430\n";
+#endif
 
     if (GLContext::native_barycentric_support) {
       ss << "#extension GL_AMD_shader_explicit_vertex_parameter: enable\n";
@@ -1159,7 +1181,13 @@ static StringRefNull glsl_patch_compute_get()
   static std::string patch = []() {
     std::stringstream ss;
     /* Version need to go first. */
+#ifdef WITH_OPENGL_ES
+    ss << "#version 320 es\n";
+    ss << "precision highp float;\n";
+    ss << "precision highp int;\n";
+#else
     ss << "#version 430\n";
+#endif
 
     /* Array compatibility. */
     ss << "#define gpu_Array(_type) _type[]\n";

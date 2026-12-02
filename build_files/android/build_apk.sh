@@ -37,6 +37,11 @@ ADRENOTOOLS_ARGS=()
 # Static OIDN from build_oidn.sh, which build.py runs for configs that denoise.
 OIDN_ARGS=()
 [ -z "${BLENDER_ANDROID_OIDN_ROOT:-}" ] || OIDN_ARGS=(-DANDROID_OIDN_ROOT="$BLENDER_ANDROID_OIDN_ROOT")
+# OpenGL ES backend: BLENDER_ANDROID_GLES=1 builds the GLES 3.2 profile next to
+# the default Vulkan backend. Both can coexist in one binary; the GPU module
+# selects OpenGL ES at runtime when it is the compiled-in preference.
+GLES_ARGS=()
+[ "${BLENDER_ANDROID_GLES:-0}" = "1" ] && GLES_ARGS=(-DWITH_OPENGL_ES=ON)
 FEATURES="build_files/android/android_features_$CONFIG.cmake"
 
 # A CMake build dir records its own absolute path; if it was moved, cmake refuses
@@ -74,7 +79,8 @@ cmake -S . -B "$BUILD" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$ANDROID_TOOLCHAIN_FILE" \
   -DANDROID_ABI="$ANDROID_ABI" -DANDROID_PLATFORM="android-$ANDROID_API" \
   -DHOST_C_COMPILER="$ANDROID_HOST_CC" -DHOST_CXX_COMPILER="$ANDROID_HOST_CXX" \
-  -DBLENDER_ANDROID_CONFIG="$CONFIG" "${ADRENOTOOLS_ARGS[@]}" "${OIDN_ARGS[@]}"
+  -DBLENDER_ANDROID_CONFIG="$CONFIG" "${ADRENOTOOLS_ARGS[@]}" "${OIDN_ARGS[@]}" \
+  "${GLES_ARGS[@]}"
 ninja -C "$BUILD" blender
 # Built separately: nothing links them, the glTF add-on dlopens them. Only the
 # configs that enable the codecs define these targets, so ask ninja first.

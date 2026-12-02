@@ -261,14 +261,23 @@ void GLBatch::draw(int v_first, int v_count, int i_first, int i_count)
   if (elem) {
     const GLIndexBuf *el = this->elem_();
     GLenum index_type = to_gl(el->index_type_);
-    GLint base_index = el->index_base_;
     void *v_first_ofs = el->offset_ptr(v_first);
 
+#ifdef WITH_OPENGL_ES
+    /* OpenGL ES 3.2 has no base-vertex/base-instance instanced draws. */
+    glDrawElementsInstanced(gl_type, v_count, index_type, v_first_ofs, i_count);
+#else
+    GLint base_index = el->index_base_;
     glDrawElementsInstancedBaseVertexBaseInstance(
         gl_type, v_count, index_type, v_first_ofs, i_count, base_index, i_first);
+#endif
   }
   else {
+#ifdef WITH_OPENGL_ES
+    glDrawArraysInstanced(gl_type, v_first, v_count, i_count);
+#else
     glDrawArraysInstancedBaseInstance(gl_type, v_first, v_count, i_count, i_first);
+#endif
   }
 }
 
@@ -303,6 +312,23 @@ void GLBatch::multi_draw_indirect(gpu::StorageBuf *indirect_buf,
   dynamic_cast<GLStorageBuf *>(indirect_buf)->bind_as(GL_DRAW_INDIRECT_BUFFER);
 
   GLenum gl_type = to_gl(prim_type);
+#ifdef WITH_OPENGL_ES
+  /* OpenGL ES 3.2 has no multi-draw-indirect entry points. */
+  if (elem) {
+    const GLIndexBuf *el = this->elem_();
+    GLenum index_type = to_gl(el->index_type_);
+    for (int i = 0; i < count; i++) {
+      glDrawElementsIndirect(gl_type, index_type, reinterpret_cast<GLvoid *>(offset));
+      offset += stride;
+    }
+  }
+  else {
+    for (int i = 0; i < count; i++) {
+      glDrawArraysIndirect(gl_type, reinterpret_cast<GLvoid *>(offset));
+      offset += stride;
+    }
+  }
+#else
   if (elem) {
     const GLIndexBuf *el = this->elem_();
     GLenum index_type = to_gl(el->index_type_);
@@ -312,6 +338,7 @@ void GLBatch::multi_draw_indirect(gpu::StorageBuf *indirect_buf,
   else {
     glMultiDrawArraysIndirect(gl_type, reinterpret_cast<GLvoid *>(offset), count, stride);
   }
+#endif
   /* Unbind. */
   glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
 }

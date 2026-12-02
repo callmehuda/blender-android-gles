@@ -263,6 +263,7 @@ set(OPENGL_SRC
   opengl/gl_framebuffer.hh
   opengl/gl_immediate.hh
   opengl/gl_index_buffer.hh
+  opengl/gpu_gles_compat.hh
   opengl/gl_primitive.hh
   opengl/gl_query.hh
   opengl/gl_shader.hh
@@ -498,6 +499,10 @@ if(WITH_OPENGL_BACKEND)
     PRIVATE bf::dependencies::epoxy
   )
   add_definitions(-DWITH_OPENGL_BACKEND)
+  if(WITH_OPENGL_ES)
+    # Compile the OpenGL backend in its OpenGL ES 3.2 compatibility profile.
+    add_definitions(-DWITH_OPENGL_ES)
+  endif()
 endif()
 
 if(WITH_METAL_BACKEND)

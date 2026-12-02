@@ -9,6 +9,9 @@
 #include "GHOST_WindowAndroid.hh"
 #include "GHOST_SystemAndroid.hh"
 
+#ifdef WITH_OPENGL_BACKEND
+#  include "GHOST_ContextEGL.hh"
+#endif
 #ifdef WITH_VULKAN_BACKEND
 #  include "GHOST_ContextVK.hh"
 #endif
@@ -99,10 +102,38 @@ void GHOST_WindowAndroid::setNativeWindow(ANativeWindow *native_window)
     context->setAndroidNativeWindow(native_window_);
   }
 #endif
+
+#ifdef WITH_OPENGL_BACKEND
+  /* Recreate the EGL window surface for the replaced native window. Without
+   * this the context keeps presenting to the destroyed surface. */
+  if (GHOST_ContextEGL *context = dynamic_cast<GHOST_ContextEGL *>(getContext())) {
+    context->setNativeWindow(native_window_);
+  }
+#endif
 }
 
 GHOST_Context *GHOST_WindowAndroid::newDrawingContext(GHOST_TDrawingContextType type)
 {
+#ifdef WITH_OPENGL_BACKEND
+  if (type == GHOST_kDrawingContextTypeOpenGL) {
+    /* OpenGL ES 3.2 through EGL. The Android EGL implementation supplies the
+     * native display; the native window is the ANativeWindow from NativeActivity. */
+    GHOST_ContextEGL *context = new GHOST_ContextEGL(system_,
+                                                     want_context_params_,
+                                                     native_window_,
+                                                     EGL_DEFAULT_DISPLAY,
+                                                     0, /* profile mask (unused for ES) */
+                                                     3, /* major version */
+                                                     2, /* minor version */
+                                                     0, /* flags */
+                                                     0, /* reset notification strategy */
+                                                     EGL_OPENGL_ES_API);
+    if (context->initializeDrawingContext() == GHOST_kSuccess) {
+      return context;
+    }
+    delete context;
+  }
+#endif
 #ifdef WITH_VULKAN_BACKEND
   if (type == GHOST_kDrawingContextTypeVulkan) {
     GHOST_Context *context = new GHOST_ContextVK(

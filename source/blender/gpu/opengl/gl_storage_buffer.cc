@@ -17,6 +17,8 @@
 #include "gl_storage_buffer.hh"
 #include "gl_vertex_buffer.hh"
 
+#include "gpu_gles_compat.hh"
+
 namespace blender::gpu {
 
 /* -------------------------------------------------------------------- */
@@ -150,8 +152,7 @@ void GLStorageBuf::clear(uint32_t clear_value)
   else {
     /* WATCH(@fclem): This should be ok since we only use clear outside of drawing functions. */
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssbo_id_);
-    glClearBufferData(
-        GL_SHADER_STORAGE_BUFFER, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, &clear_value);
+    gles::clear_buffer_data(GL_SHADER_STORAGE_BUFFER, alloc_size_in_bytes_, clear_value);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
   }
 }
@@ -189,6 +190,12 @@ void GLStorageBuf::async_flush_to_host()
   if (read_ssbo_id_ == 0) {
     glGenBuffers(1, &read_ssbo_id_);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, read_ssbo_id_);
+#ifdef WITH_OPENGL_ES
+    /* OpenGL ES 3.2 has no glBufferStorage() with persistent mapping. */
+    glBufferData(GL_SHADER_STORAGE_BUFFER, alloc_size_in_bytes_, nullptr, GL_DYNAMIC_READ);
+    persistent_ptr_ = glMapBufferRange(
+        GL_SHADER_STORAGE_BUFFER, 0, alloc_size_in_bytes_, GL_MAP_READ_BIT);
+#else
     glBufferStorage(GL_SHADER_STORAGE_BUFFER,
                     alloc_size_in_bytes_,
                     nullptr,
@@ -197,6 +204,7 @@ void GLStorageBuf::async_flush_to_host()
                                        0,
                                        alloc_size_in_bytes_,
                                        GL_MAP_PERSISTENT_BIT | GL_MAP_READ_BIT);
+#endif
     BLI_assert(persistent_ptr_);
     debug::object_label(GL_SHADER_STORAGE_BUFFER, read_ssbo_id_, name_);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
@@ -234,7 +242,7 @@ void GLStorageBuf::read(void *data)
     }
     else {
       glBindBuffer(GL_COPY_READ_BUFFER, ssbo_id_);
-      glGetBufferSubData(GL_COPY_READ_BUFFER, 0, size_in_bytes_, data);
+      gles::get_buffer_sub_data(GL_COPY_READ_BUFFER, 0, size_in_bytes_, data);
       glBindBuffer(GL_COPY_READ_BUFFER, 0);
     }
     return;

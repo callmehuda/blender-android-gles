@@ -326,7 +326,16 @@ GLShaderInterface::GLShaderInterface(GLuint program)
     GLsizei remaining_buffer = name_buffer_len - name_buffer_offset;
     GLsizei name_len = 0;
 
+#ifdef WITH_OPENGL_ES
+    /* OpenGL ES 3.2 has no glGetActiveUniformName(); glGetActiveUniform
+     * writes the same name plus the size and type, which are unused here. */
+    GLint uniform_size = 0;
+    GLenum uniform_type = GL_NONE;
+    glGetActiveUniform(
+        program, i, remaining_buffer, &name_len, &uniform_size, &uniform_type, name);
+#else
     glGetActiveUniformName(program, i, remaining_buffer, &name_len, name);
+#endif
 
     ShaderInput *input = &inputs_[attr_len_ + ubo_len_ + uniform_len_++];
     input->location = glGetUniformLocation(program, name);

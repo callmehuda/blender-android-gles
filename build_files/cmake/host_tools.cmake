@@ -38,6 +38,11 @@ if(CMAKE_CROSSCOMPILING)
   set(_host_tools_forwarded_args "")
   foreach(_v IN LISTS _target_build_all_vars)
     if(_v MATCHES "^WITH_")
+      # Android-only build profile: the host tools are native and must not
+      # compile the OpenGL ES compatibility layer.
+      if(_v STREQUAL "WITH_OPENGL_ES")
+        continue()
+      endif()
       list(APPEND _host_tools_forwarded_args "-D${_v}=${${_v}}")
     endif()
   endforeach()
