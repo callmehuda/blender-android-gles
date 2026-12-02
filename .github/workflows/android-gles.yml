@@ -52,7 +52,19 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          sudo apt-get update
+          # The runner image occasionally comes without Ubuntu apt sources.
+          # Add the standard noble repos (one-line format) so apt can resolve
+          # the toolchain even when the image's deb822 sources are missing.
+          cat <<'EOF' | sudo tee /etc/apt/sources.list.d/ubuntu-backup.list >/dev/null
+          deb http://archive.ubuntu.com/ubuntu noble main restricted universe multiverse
+          deb http://archive.ubuntu.com/ubuntu noble-updates main restricted universe multiverse
+          deb http://security.ubuntu.com/ubuntu noble-security main restricted universe multiverse
+          EOF
+          for attempt in 1 2 3; do
+            sudo apt-get update && break
+            echo "apt-get update failed, retry ${attempt}/3"
+            sleep 10
+          done
           sudo apt-get install -y --no-install-recommends \
             build-essential gcc-14 g++-14 cmake ninja-build patchelf \
             zip unzip git-lfs openjdk-17-jdk python3 curl ca-certificates xz-utils
