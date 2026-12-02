@@ -90,7 +90,13 @@ jobs:
 
       - name: Fetch prebuilt dependencies
         run: |
-          git submodule update --init --depth 1 lib/android_arm64 lib/linux_x64
+          # lib/linux_x64 is marked `update = none` in .gitmodules because it is
+          # host-specific; override it for this build (see BUILDING.md step 1).
+          git -c submodule.lib/linux_x64.update=checkout \
+            submodule update --init --depth 1 lib/linux_x64
+          git submodule update --init --depth 1 lib/android_arm64
+          test -n "$(ls -A lib/linux_x64)" || { echo "lib/linux_x64 is empty"; exit 1; }
+          test -n "$(ls -A lib/android_arm64)" || { echo "lib/android_arm64 is empty"; exit 1; }
           du -sh lib/android_arm64 lib/linux_x64
 
       - name: Install Android SDK and NDK
