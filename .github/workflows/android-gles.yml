@@ -84,7 +84,9 @@ jobs:
         timeout-minutes: 40
         run: |
           # The LFS objects are mirrored in this repository's own LFS storage;
-          # blender.org rate-limits anonymous CI pulls.
+          # the tracked .lfsconfig points at blender.org, which rate-limits
+          # anonymous CI pulls. Override it with the local repository endpoint.
+          git config --local lfs.url https://github.com/callmehuda/blender-android-gles.git/info/lfs
           git config --global http.lowSpeedLimit 1000
           git config --global http.lowSpeedTime 60
           git lfs install --local
