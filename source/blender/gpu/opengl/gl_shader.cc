@@ -36,6 +36,9 @@
 #include <sstream>
 #include <stdio.h>
 
+#include <algorithm>
+#include <regex>
+
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 
@@ -801,7 +804,14 @@ std::string GLShader::fragment_interface_declare(const ShaderCreateInfo &info) c
   if (info.early_fragment_test_) {
     ss << "layout(early_fragment_tests) in;\n";
   }
+#ifndef WITH_OPENGL_ES
   ss << "layout(" << to_string(info.depth_write_) << ") out float gl_FragDepth;\n";
+#else
+  /* GLSL ES 3.2 has no conservative depth: re-declaring `gl_FragDepth` with a
+   * depth layout qualifier requires the GL_EXT_conservative_depth extension,
+   * which not all ES drivers expose. `gl_FragDepth` is a built-in in GLSL ES
+   * 3.2, so no declaration is needed to write it. */
+#endif
 
   /* Sub-pass Inputs. */
   for (const ShaderCreateInfo::SubpassIn &input : info.subpass_inputs_) {
@@ -1238,6 +1248,119 @@ static StringRefNull stage_name_get(GLenum gl_stage)
   return "";
 }
 
+#ifdef WITH_OPENGL_ES
+
+/* Rewrites GLSL constructs that are reserved or illegal in GLSL ES 3.2 but are
+ * valid desktop GLSL 4.30 as emitted by the shader generator:
+ *
+ * - The `noperspective` interpolation qualifier is a reserved keyword in
+ *   GLSL ES. It is dropped (the default `smooth` interpolation is used
+ *   instead). Word-boundary matching keeps identifiers such as
+ *   `gp_interp_noperspective` intact.
+ * - GLSL ES requires constant declarations to be initialized with a constant
+ *   expression, and mobile compilers (e.g. PowerVR) enforce this strictly.
+ *   Desktop drivers accept calls to built-in functions with non-constant
+ *   arguments (e.g. `const float2 c = max(a, b);`). The `const` qualifier is
+ *   dropped from function-local declarations whose initializer contains a
+ *   function call or constructor.
+ *
+ * Only function-local declarations are rewritten; global declarations (e.g.
+ * specialization constants, constant lookup tables) keep their qualifier so
+ * that constant expressions (array sizes, case labels) stay valid.
+ */
+static void patch_glsl_source_for_gles(std::string &source)
+{
+  /* Strip the reserved `noperspective` qualifier. Do not consume newlines so
+   * driver error messages keep their line numbers. */
+  {
+    static const std::regex noperspective_re("\\bnoperspective\\b[ \\t]*");
+    source = std::regex_replace(source, noperspective_re, "");
+  }
+
+  static const std::regex const_decl_re(
+      "\\bconst(\\s+)([A-Za-z_][A-Za-z0-9_]*)(\\s+)([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*([^;]+);");
+
+  /* Track brace depth (ignoring comments) so that only declarations inside
+   * function bodies are rewritten. */
+  size_t scan_pos = 0;
+  int depth = 0;
+  bool in_line_comment = false;
+  bool in_block_comment = false;
+
+  auto advance_to = [&](size_t target) {
+    while (scan_pos < target && scan_pos < source.size()) {
+      const char c0 = source[scan_pos];
+      const char c1 = (scan_pos + 1 < source.size()) ? source[scan_pos + 1] : '\0';
+      if (in_line_comment) {
+        if (c0 == '\n') {
+          in_line_comment = false;
+        }
+      }
+      else if (in_block_comment) {
+        if (c0 == '*' && c1 == '/') {
+          in_block_comment = false;
+          scan_pos++;
+        }
+      }
+      else if (c0 == '/' && c1 == '/') {
+        in_line_comment = true;
+        scan_pos++;
+      }
+      else if (c0 == '/' && c1 == '*') {
+        in_block_comment = true;
+        scan_pos++;
+      }
+      else if (c0 == '{') {
+        depth++;
+      }
+      else if (c0 == '}') {
+        depth = std::max(depth - 1, 0);
+      }
+      scan_pos++;
+    }
+  };
+
+  std::string result;
+  result.reserve(source.size());
+  size_t copied_until = 0;
+  bool modified = false;
+
+  for (std::sregex_iterator it(source.begin(), source.end(), const_decl_re), end;
+       it != end;
+       ++it)
+  {
+    const std::smatch m = *it;
+    /* Group 5 is the initializer expression. Declarations with trivially
+     * constant initializers keep the qualifier. */
+    if (m.str(5).find('(') == std::string::npos) {
+      continue;
+    }
+    advance_to(m.position());
+    if (depth == 0) {
+      /* Global declaration: keep the qualifier. */
+      continue;
+    }
+    result.append(source, copied_until, m.position() - copied_until);
+    /* Re-emit the declaration without the leading `const`, preserving the
+     * original whitespace so line numbers are unchanged. */
+    result.append(m.str(2));
+    result.append(m.str(3));
+    result.append(m.str(4));
+    result.append(" = ");
+    result.append(m.str(5));
+    result.append(";");
+    copied_until = m.position() + m.length();
+    modified = true;
+  }
+
+  if (modified) {
+    result.append(source, copied_until, source.size() - copied_until);
+    source = std::move(result);
+  }
+}
+
+#endif  /* WITH_OPENGL_ES */
+
 GLuint GLShader::create_shader_stage(GLenum gl_stage,
                                      MutableSpan<StringRefNull> sources,
                                      GLSources &gl_sources,
@@ -1301,6 +1424,12 @@ GLuint GLShader::create_shader_stage(GLenum gl_stage,
     concat_source[start_pos] = '/';
     concat_source[start_pos + 1] = '/';
   }
+
+#ifdef WITH_OPENGL_ES
+  /* Rewrite desktop-only GLSL constructs (reserved keywords, non-constant
+   * `const` initializers) for the strict GLSL ES 3.2 compilers. */
+  patch_glsl_source_for_gles(concat_source);
+#endif
 
   const char *str_ptr = concat_source.c_str();
   glShaderSource(shader, 1, &str_ptr, nullptr);

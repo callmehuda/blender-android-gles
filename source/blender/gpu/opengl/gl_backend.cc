@@ -319,7 +319,16 @@ void GLBackend::platform_init()
     glGetIntegerv(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS, &max_ssbo_binds_compute);
     GLint max_ssbo_binds = std::min(
         {max_ssbo_binds_vertex, max_ssbo_binds_fragment, max_ssbo_binds_compute});
-    if (max_ssbo_binds < 12) {
+#ifdef WITH_OPENGL_ES
+    /* The OpenGL ES 3.2 specification only guarantees 8 SSBO binding locations
+     * per shader stage, and conformant mobile implementations (e.g. PowerVR)
+     * report exactly 8. Accept the ES minimum instead of the desktop
+     * requirement of 12. */
+    constexpr GLint MIN_REQUIRED_SSBO_BINDINGS = 8;
+#else
+    constexpr GLint MIN_REQUIRED_SSBO_BINDINGS = 12;
+#endif
+    if (max_ssbo_binds < MIN_REQUIRED_SSBO_BINDINGS) {
       std::cout << "Warning: Unsupported platform as it supports max " << max_ssbo_binds
                 << " SSBO binding locations\n";
       support_level = GPU_SUPPORT_LEVEL_UNSUPPORTED;
