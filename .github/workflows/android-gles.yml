@@ -81,20 +81,38 @@ jobs:
           submodules: false
 
       - name: Fetch LFS objects from blender.org
+        timeout-minutes: 40
         run: |
           git config lfs.url https://projects.blender.org/blender/blender.git/info/lfs
           git config --local credential.https://projects.blender.org.helper \
             '!f() { echo username=; echo password=; }; f'
+          git config --global http.lowSpeedLimit 1000
+          git config --global http.lowSpeedTime 60
           git lfs install --local
-          git lfs pull
+          for attempt in 1 2 3; do
+            if git lfs pull; then break; fi
+            echo "git lfs pull failed, retry ${attempt}/3"
+            sleep 10
+          done
+          git lfs pull # fail the step if the last attempt failed
 
       - name: Fetch prebuilt dependencies
+        timeout-minutes: 45
         run: |
+          git config --global http.lowSpeedLimit 1000
+          git config --global http.lowSpeedTime 60
           # lib/linux_x64 is marked `update = none` in .gitmodules because it is
           # host-specific; override it for this build (see BUILDING.md step 1).
-          git -c submodule.lib/linux_x64.update=checkout \
-            submodule update --init --depth 1 lib/linux_x64
-          git submodule update --init --depth 1 lib/android_arm64
+          for attempt in 1 2 3; do
+            if git -c submodule.lib/linux_x64.update=checkout \
+              submodule update --init --depth 1 lib/linux_x64 && \
+              git submodule update --init --depth 1 lib/android_arm64
+            then
+              break
+            fi
+            echo "submodule fetch failed, retry ${attempt}/3"
+            sleep 10
+          done
           test -n "$(ls -A lib/linux_x64)" || { echo "lib/linux_x64 is empty"; exit 1; }
           test -n "$(ls -A lib/android_arm64)" || { echo "lib/android_arm64 is empty"; exit 1; }
           du -sh lib/android_arm64 lib/linux_x64
