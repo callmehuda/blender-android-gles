@@ -80,17 +80,16 @@ jobs:
           lfs: false
           submodules: false
 
-      - name: Fetch LFS objects from blender.org
+      - name: Fetch LFS objects
         timeout-minutes: 40
         run: |
-          git config lfs.url https://projects.blender.org/blender/blender.git/info/lfs
-          git config --local credential.https://projects.blender.org.helper \
-            '!f() { echo username=; echo password=; }; f'
+          # The LFS objects are mirrored in this repository's own LFS storage;
+          # blender.org rate-limits anonymous CI pulls.
           git config --global http.lowSpeedLimit 1000
           git config --global http.lowSpeedTime 60
           git lfs install --local
           for attempt in 1 2 3; do
-            if git lfs pull; then break; fi
+            if git lfs pull; then exit 0; fi
             echo "git lfs pull failed, retry ${attempt}/3"
             sleep 10
           done
