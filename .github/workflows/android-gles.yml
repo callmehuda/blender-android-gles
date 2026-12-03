@@ -96,22 +96,13 @@ jobs:
           git lfs pull # fail the step if the last attempt failed
 
       - name: Fetch prebuilt dependencies
-        timeout-minutes: 45
+        timeout-minutes: 30
         run: |
-          git config --global http.lowSpeedLimit 1000
-          git config --global http.lowSpeedTime 60
-          # lib/linux_x64 is marked `update = none` in .gitmodules because it is
-          # host-specific; override it for this build (see BUILDING.md step 1).
-          for attempt in 1 2 3; do
-            if git -c submodule.lib/linux_x64.update=checkout \
-              submodule update --init --depth 1 lib/linux_x64 && \
-              git submodule update --init --depth 1 lib/android_arm64
-            then
-              break
-            fi
-            echo "submodule fetch failed, retry ${attempt}/3"
-            sleep 10
-          done
+          # De-pointerized mirrors of the Blender prebuilt libraries (the exact
+          # commits recorded in lib/), hosted in this account: blender.org
+          # rate-limits anonymous clones from GitHub runners.
+          git clone --depth 1 https://github.com/callmehuda/blender-libs-linux-x64.git lib/linux_x64
+          git clone --depth 1 https://github.com/callmehuda/blender-libs-android-arm64.git lib/android_arm64
           test -n "$(ls -A lib/linux_x64)" || { echo "lib/linux_x64 is empty"; exit 1; }
           test -n "$(ls -A lib/android_arm64)" || { echo "lib/android_arm64 is empty"; exit 1; }
           du -sh lib/android_arm64 lib/linux_x64
