@@ -357,6 +357,12 @@ elseif(ANDROID)
   # (ANativeActivity_onCreate, from intern/ghost) calls GHOST_android_launch in
   # creator.cc; in the SDL flavor SDLActivity calls SDL_main instead.
   add_library(blender SHARED ${SRC})
+  if(NOT WITH_GHOST_SDL)
+    # NativeActivity flavor: force-keep the glue entry point, which only the
+    # Android runtime references (by name, with dlsym); without this
+    # --gc-sections drops it and the app cannot start.
+    target_link_options(blender PRIVATE -Wl,-u,ANativeActivity_onCreate)
+  endif()
 else()
   add_executable(blender ${EXETYPE} ${SRC})
   if(WITH_CPU_CHECK)
