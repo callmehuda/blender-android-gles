@@ -178,6 +178,10 @@ if(ANDROID)
     add_definitions(-DWITH_GHOST_ANDROID)
   endif()
 
+  # volk must load the Android surface entrypoint (vkCreateAndroidSurfaceKHR),
+  # which GHOST_ContextVK's NativeActivity surface rebuild calls.
+  add_definitions(-DVK_USE_PLATFORM_ANDROID_KHR)
+
   if(WITH_OPENGL_ES)
     # OpenGL ES 3.2 profile: EGL supplies the context and surface, GLESv3
     # comes from the NDK sysroot. The Vulkan path stays intact alongside it.
