@@ -102,8 +102,15 @@ jobs:
         run: |
           # De-pointerized mirrors of the Blender prebuilt libraries (the exact
           # commits recorded in lib/), hosted in this account: blender.org
-          # rate-limits anonymous clones from GitHub runners.
-          git clone --depth 1 https://github.com/callmehuda/blender-libs-linux-x64.git lib/linux_x64
+          # rate-limits anonymous clones from GitHub runners. The linux tree
+          # ships as a release asset because several files exceed GitHub's
+          # 100 MB git limit.
+          mkdir -p lib/linux_x64
+          curl -fsSL --retry 3 --max-time 900 \
+            -o /tmp/linux_x64.tar.gz \
+            "https://github.com/callmehuda/blender-libs-linux-x64/releases/download/libs-v1/linux_x64.tar.gz"
+          tar xzf /tmp/linux_x64.tar.gz -C lib/linux_x64
+          rm /tmp/linux_x64.tar.gz
           git clone --depth 1 https://github.com/callmehuda/blender-libs-android-arm64.git lib/android_arm64
           test -n "$(ls -A lib/linux_x64)" || { echo "lib/linux_x64 is empty"; exit 1; }
           test -n "$(ls -A lib/android_arm64)" || { echo "lib/android_arm64 is empty"; exit 1; }
