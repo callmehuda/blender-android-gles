@@ -212,6 +212,24 @@ void GLBackend::platform_init()
     device = GPU_DEVICE_SOFTWARE;
     driver = GPU_DRIVER_SOFTWARE;
   }
+  else if (strstr(vendor, "Imagination") || strstr(renderer, "PowerVR")) {
+    /* Mobile GPUs (e.g. PowerVR Rogue GE8320) report "Imagination
+     * Technologies" as the vendor. */
+    device = GPU_DEVICE_POWERVR;
+    driver = GPU_DRIVER_OFFICIAL;
+  }
+  else if (strstr(renderer, "Adreno") || strstr(vendor, "Qualcomm")) {
+    /* Qualcomm Adreno on Android reports "Qualcomm" as the vendor. The
+     * Mesa GLOn12 case above claims "Microsoft", which is handled there. */
+    device = GPU_DEVICE_QUALCOMM;
+    driver = GPU_DRIVER_OFFICIAL;
+  }
+  else if (strstr(renderer, "Mali") || strstr(vendor, "ARM")) {
+    /* ARM Mali on Android reports "ARM" as the vendor and a renderer whose
+     * model name starts with "Mali". */
+    device = GPU_DEVICE_ARM;
+    driver = GPU_DRIVER_OFFICIAL;
+  }
   else {
     printf("Warning: Could not find a matching GPU name. Things may not behave as expected.\n");
     printf("Detected OpenGL configuration:\n");

@@ -31,7 +31,9 @@ enum GPUDeviceType {
   GPU_DEVICE_SOFTWARE = (1 << 5),
   GPU_DEVICE_QUALCOMM = (1 << 6),
   GPU_DEVICE_UNKNOWN = (1 << 7),
-  GPU_DEVICE_ANY = (0xff),
+  GPU_DEVICE_POWERVR = (1 << 8),
+  GPU_DEVICE_ARM = (1 << 9),
+  GPU_DEVICE_ANY = (0x3ff),
 };
 
 ENUM_OPERATORS(GPUDeviceType)
