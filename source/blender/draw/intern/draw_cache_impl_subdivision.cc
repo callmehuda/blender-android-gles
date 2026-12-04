@@ -1843,6 +1843,14 @@ void DRW_subdiv_gpu_evaluator_probe()
     /* Nothing to build the shaders with; the decision is then made on first use as before. */
     return;
   }
+  if (GPU_max_compute_shader_storage_blocks() < MAX_GPU_SUBDIV_SSBOS) {
+    /* The capability check in BKE_subdiv_modifier.cc already forces the CPU
+     * evaluator on GPUs that do not expose the 12 SSBO binding locations the
+     * patch evaluation shaders declare (OpenGL ES 3.2 devices are limited to
+     * 8). Building the shaders here would only reject them with binding
+     * errors and add noise to the boot log; the evaluator will not be used. */
+    return;
+  }
   /* Compiling these is what reveals the problem. A driver can accept the SPIR-V module and still
    * refuse the compute pipeline, in which case the GPU module substitutes a do-nothing pipeline
    * and records it as a capability. Asking here, before the first mesh is evaluated, means the
