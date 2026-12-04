@@ -292,6 +292,28 @@ static Family family_of_type(const std::string &type)
   return Family::STRUCT; /* unknown or user struct */
 }
 
+/* Vector/scalar family of a GLSL type keyword used as a constructor
+ * (`int2(...)`, `vec3(...)`, `mat4(...)`, `uint(...)`, ...). The result of a
+ * type constructor has the constructed type's family regardless of the
+ * argument families: `int2(floor(uv))` is an int-family expression even
+ * though its argument is float. */
+static Family family_of_type_keyword(const std::string &s)
+{
+  if (s == "int" || s == "int2" || s == "int3" || s == "int4" || s.compare(0, 4, "ivec") == 0) {
+    return Family::INT;
+  }
+  if (s == "uint" || s == "uint2" || s == "uint3" || s == "uint4" || s.compare(0, 4, "uvec") == 0)
+  {
+    return Family::UINT;
+  }
+  if (s == "bool" || s == "bool2" || s == "bool3" || s == "bool4" || s.compare(0, 4, "bvec") == 0)
+  {
+    return Family::BOOL;
+  }
+  /* float, vec*, mat*, float2/3/4, floatNxM and other float-like types. */
+  return Family::FLOAT;
+}
+
 static bool is_qualifier(const std::string &s)
 {
   return s == "const" || s == "in" || s == "out" || s == "inout" || s == "uniform" ||
@@ -1000,6 +1022,22 @@ static ResolvedExpr resolve_expr(
 
   /* Function call? */
   if (i + 1 < n && toks[i + 1].kind == TokKind::Punct && toks[i + 1].punct == '(') {
+    if (is_type_keyword(base_name)) {
+      /* Type constructor `int2(...)`, `float3(...)`, `mat4(...)`, `uint(...)`:
+       * the result has the constructed type's family, regardless of the
+       * argument families (`int2(floor(uv))` is an int expression). */
+      res.is_call = true;
+      res.call_open = i + 1;
+      res.known = true;
+      res.fam = family_of_type_keyword(base_name);
+      size_t k = skip_group(toks, i + 1, '(', ')');
+      res.end = k;
+      while (k < n && toks[k].kind == TokKind::Punct && toks[k].punct == '[') {
+        k = skip_group(toks, k, '[', ']');
+      }
+      res.end = k;
+      return res;
+    }
     if (!sym.has_func(base_name)) {
       /* GLSL ES built-in function with an unambiguous return family. */
       Family bf = family_of_glsl_func(base_name);
@@ -1455,10 +1493,10 @@ static void analyze_segment_tokens(
                 return rx.fam;
               }
             }
-            else if (k >= ssize_t(b) && toks[k].kind == TokKind::Ident &&
-                     !is_type_keyword(tok_str(src, toks[k])))
-            {
-              /* Function call `name(...)`: resolve to its return family. */
+            else if (k >= ssize_t(b) && toks[k].kind == TokKind::Ident) {
+              /* Function or type-constructor call `name(...)`: resolve to
+               * its result family (constructors are handled by
+               * resolve_expr itself). */
               ResolvedExpr rx = resolve_expr(src, toks, sym, size_t(k));
               if (rx.known) {
                 return rx.fam;
@@ -2117,6 +2155,7 @@ static void patch_glsl_source_for_gles(std::string &source)
   }
 
   /* 2. Build symbol tables (pre-rewrite) and rewrite brace initializers. */
+  tokenize(source, toks);
   std::vector<size_t> brace_match;
   compute_brace_matches(toks, brace_match);
   scan_symbols(source, toks, brace_match, sym);
