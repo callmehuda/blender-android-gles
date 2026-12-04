@@ -1069,6 +1069,10 @@ static StringRefNull glsl_patch_vertex_get()
      * indexing is deprecated in Blender; the instance index still works. */
     ss << "#define gpu_BaseInstance (0)\n";
     ss << "#define GPU_ARB_clip_control\n";
+    /* gl_ClipDistance is not core in OpenGL ES 3.2; requesting the extension
+     * is a no-op warning when the driver does not provide it, and clipping
+     * passes fail to compile without it. */
+    ss << "#extension GL_EXT_clip_cull_distance : enable\n";
 #else
     ss << "#version 430\n";
 

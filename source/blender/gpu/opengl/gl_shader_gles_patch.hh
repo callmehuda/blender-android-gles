@@ -531,9 +531,18 @@ struct MemberInfo {
   std::string type_name;
 };
 
+/* Function signature: return family plus per-parameter families. GLSL ES has
+ * no implicit conversions, so integer literals used as arguments must be
+ * typed against the parameter families (`_get(view, 0)` with a `uint`
+ * parameter needs `0u`). */
+struct FuncSig {
+  Family ret = Family::NONE;
+  std::vector<Family> params;
+};
+
 struct SymbolTables {
   std::vector<std::pair<std::string, VarInfo>> vars;
-  std::vector<std::pair<std::string, Family>> funcs;
+  std::vector<std::pair<std::string, FuncSig>> funcs;
   std::vector<std::pair<std::string, std::vector<MemberInfo>>> structs;
   std::vector<std::pair<std::string, Family>> consts;
   std::vector<std::string> macro_names;
@@ -555,12 +564,35 @@ struct SymbolTables {
   }
   Family find_func(const std::string &name) const
   {
-    for (size_t i = funcs.size(); i-- > 0;) {
-      if (funcs[i].first == name) {
-        return funcs[i].second;
+    /* Overload sets with different return families are ambiguous: hint NONE
+     * (literal neighbor typing still applies, operand re-typing does not). */
+    Family found = Family::NONE;
+    bool any = false;
+    for (const auto &f : funcs) {
+      if (f.first == name) {
+        if (any && f.second.ret != found) {
+          return Family::NONE;
+        }
+        found = f.second.ret;
+        any = true;
       }
     }
-    return Family::NONE;
+    return found;
+  }
+  const FuncSig *find_func_sig(const std::string &name) const
+  {
+    const FuncSig *found = nullptr;
+    bool any = false;
+    for (const auto &f : funcs) {
+      if (f.first == name) {
+        if (any && (f.second.ret != found->ret || f.second.params != found->params)) {
+          return nullptr;
+        }
+        found = &f.second;
+        any = true;
+      }
+    }
+    return found;
   }
   bool has_func(const std::string &name) const
   {
@@ -866,7 +898,8 @@ static void scan_symbols(const std::string &src,
         toks[j + 1].punct == '(')
     {
       const std::string fname = tok_str(src, toks[j]);
-      sym.funcs.push_back({fname, tfam});
+      FuncSig sig;
+      sig.ret = tfam;
       /* Parse parameters. Parameters are collected first and recorded with
        * the function-body scope (a prototype has no body and its parameters
        * are not recorded; the definition follows later in the source). */
@@ -888,6 +921,7 @@ static void scan_symbols(const std::string &src,
           std::string ptype;
           Family pf = classify_type(src, toks[k], sym, ptype);
           if (pf != Family::NONE) {
+            sig.params.push_back(pf);
             size_t m = k + 1;
             /* Skip references and qualifiers before the name. */
             while (m < n && ((toks[m].kind == TokKind::Punct &&
@@ -930,6 +964,7 @@ static void scan_symbols(const std::string &src,
           sym.vars.push_back({p.first, p.second});
         }
       }
+      sym.funcs.push_back({fname, sig});
       i = k;
       continue;
     }
@@ -1099,7 +1134,15 @@ static ResolvedExpr resolve_expr(
   }
   /* Macros with number bodies are constants; unknown macros stay unknown. */
   if (!res.known && sym.is_macro(base_name)) {
-    res.known = false;
+    /* Compat-patch integer builtins (`#define gpu_InstanceIndex (gl_InstanceID
+     * + gpu_BaseInstance)`). */
+    if (base_name == "gpu_InstanceIndex" || base_name == "gpu_BaseInstance") {
+      res.fam = Family::INT;
+      res.known = true;
+    }
+    else {
+      res.known = false;
+    }
   }
 
   size_t k = i + 1;
@@ -1151,6 +1194,25 @@ static ResolvedExpr resolve_expr(
 /* -------------------------------------------------------------------- */
 /* Segment analysis: literal adaptation                                  */
 
+/* GLSL ES built-ins whose full overload set is float-only. Integer literals
+ * passed to them must become float literals (`mod(x, 2)` -> `mod(x, 2.0f)`;
+ * there is no implicit int->float conversion in ES). Builtins with integer
+ * overloads (min, max, clamp, mix, abs, sign) are intentionally absent. */
+static bool builtin_float_only_args(const std::string &s)
+{
+  static const char *const names[] = {
+      "mod",     "pow",   "smoothstep", "step",  "atan",  "degrees", "radians",
+      "dot",     "cross", "normalize",  "length", "distance", "reflect", "refract",
+      "faceforward", "exp", "exp2",  "log",   "log2",  "sqrt",    "inversesqrt",
+      "fract",   "floor", "ceil",      "trunc",  "round", "roundEven", "fma", nullptr};
+  for (int i = 0; names[i] != nullptr; i++) {
+    if (s == names[i]) {
+      return true;
+    }
+  }
+  return false;
+}
+
 struct SegmentCtx {
   const std::string *src;
   const std::vector<Tok> *toks;
@@ -1159,7 +1221,8 @@ struct SegmentCtx {
   bool *changed;
 };
 
-static void analyze_bracket_content(const SegmentCtx &ctx, size_t b, size_t e);
+static void analyze_bracket_content(
+    const SegmentCtx &ctx, size_t b, size_t e, Family fallback_ctx, bool force_context = false);
 
 /* Detect a constructor/cast group at token i: `TYPE (` where TYPE is a
  * type keyword or a known struct name. Returns the index past the closing
@@ -1182,9 +1245,17 @@ static size_t ctor_group_end(
 }
 
 /* Analyze tokens [b, e) of a segment. `hint_fam` is the context family from
- * the assignment/declaration target (Family::NONE when unknown). */
-static void analyze_segment_tokens(
-    const SegmentCtx &ctx, size_t b, size_t e, Family hint_fam, bool is_signature)
+ * the assignment/declaration target (Family::NONE when unknown).
+ * `fallback_ctx` is the family for bare integer literals when the segment
+ * has no assignment/declaration context of its own (e.g. a call argument
+ * typed by the callee's parameter family). */
+static void analyze_segment_tokens(const SegmentCtx &ctx,
+                                   size_t b,
+                                   size_t e,
+                                   Family hint_fam,
+                                   bool is_signature,
+                                   Family fallback_ctx = Family::NONE,
+                                   bool force_context = false)
 {
   const std::vector<Tok> &toks = *ctx.toks;
   const SymbolTables &sym = *ctx.sym;
@@ -1246,8 +1317,13 @@ static void analyze_segment_tokens(
   size_t rhs_begin = b;
 
   if (assign_idx >= 0) {
-    /* LHS: `qualifiers* TYPE name [arr]*` (declaration) or an expression. */
+    /* LHS: `qualifiers* TYPE name [arr]*` (declaration) or an expression.
+     * Skip preprocessor directive tokens from opening `#if`/`#ifdef` lines
+     * before the declaration. */
     size_t i = b;
+    while (i < size_t(assign_idx) && toks[i].pp) {
+      i++;
+    }
     /* Skip qualifiers. */
     while (i < size_t(assign_idx) && toks[i].kind == TokKind::Ident &&
            is_qualifier(tok_str(src, toks[i])))
@@ -1290,24 +1366,40 @@ static void analyze_segment_tokens(
       for (size_t m2 = b; m2 < lhs_end && m2 < e; m2++) {
         if (toks[m2].kind == TokKind::Punct && toks[m2].punct == '[') {
           size_t g = skip_group(toks, m2, '[', ']');
-          analyze_bracket_content(ctx, m2 + 1, g - 1);
+          analyze_bracket_content(ctx, m2 + 1, g - 1, Family::NONE);
           m2 = g - 1;
         }
       }
     }
   }
-  else if (b < e && token_is(src, toks[b], "return")) {
-    context = hint_fam;
-    have_context = (hint_fam != Family::NONE);
-    rhs_begin = b + 1;
+  else {
+    /* `return` at the start of the segment, possibly after preprocessor
+     * directive tokens from a closing `#endif` line. */
+    size_t eff_b = b;
+    while (eff_b < e && toks[eff_b].pp) {
+      eff_b++;
+    }
+    if (eff_b < e && token_is(src, toks[eff_b], "return")) {
+      context = hint_fam;
+      have_context = (hint_fam != Family::NONE);
+      rhs_begin = eff_b + 1;
+    }
   }
-  else if (b + 1 < e && toks[b].kind == TokKind::Ident && is_type_keyword(tok_str(src, toks[b])) &&
-           toks[b + 1].kind == TokKind::Punct && toks[b + 1].punct == '(')
+  if (!have_context && b + 1 < e && toks[b].kind == TokKind::Ident &&
+      is_type_keyword(tok_str(src, toks[b])) && toks[b + 1].kind == TokKind::Punct &&
+      toks[b + 1].punct == '(')
   {
     /* Explicit conversion: `float(...)`, `uint(...)`, `vec2(...)`. Literal
      * adaptation inside follows the argument families, not the cast. */
     is_cast = true;
     rhs_begin = b;
+  }
+
+  if (force_context && !have_context && fallback_ctx != Family::NONE) {
+    /* Call arguments of a known family: re-type mismatched operand
+     * expressions (`mod(p.x, 2)` with an `ivec2 p` needs `float(p.x)`). */
+    context = fallback_ctx;
+    have_context = true;
   }
 
   /* Presence scan over the whole segment (excluding declaration size
@@ -1325,7 +1417,7 @@ static void analyze_segment_tokens(
       if (toks[i].punct == '[') {
         /* Indexing: analyze content separately, skip here. */
         size_t k = skip_group(toks, i, '[', ']');
-        analyze_bracket_content(ctx, i + 1, k - 1);
+        analyze_bracket_content(ctx, i + 1, k - 1, Family::NONE);
         i = k;
         continue;
       }
@@ -1337,7 +1429,7 @@ static void analyze_segment_tokens(
        * arguments are converted anyway, only inner mixing matters. */
       size_t k = ctor_group_end(src, toks, sym, i);
       if (k > i) {
-        analyze_bracket_content(ctx, i + 2, k - 1);
+        analyze_bracket_content(ctx, i + 2, k - 1, Family::NONE);
         i = k;
         continue;
       }
@@ -1347,7 +1439,9 @@ static void analyze_segment_tokens(
       }
       /* Unknown calls that are not control flow get their arguments analyzed
        * with a neutral context: the caller's value family must not leak into
-       * them (e.g. `float x = texel_fetch(index);` must keep `index` int). */
+       * them (e.g. `float x = texel_fetch(index);` must keep `index` int).
+       * Float-only builtins (`mod`, `pow`, ...) hint float so bare integer
+       * literals become floats (ES has no implicit int->float). */
       if (i + 1 < e && toks[i + 1].kind == TokKind::Punct && toks[i + 1].punct == '(' &&
           !sym.has_func(tok_str(src, toks[i])) &&
           !token_is(src, toks[i], "if") && !token_is(src, toks[i], "for") &&
@@ -1355,6 +1449,9 @@ static void analyze_segment_tokens(
           !token_is(src, toks[i], "return") && !token_is(src, toks[i], "else") &&
           !token_is(src, toks[i], "do") && !token_is(src, toks[i], "case"))
       {
+        const bool float_only = builtin_float_only_args(tok_str(src, toks[i]));
+        const Family arg_hint = float_only ? Family::FLOAT : Family::NONE;
+        const bool arg_force = float_only;
         size_t close = skip_group(toks, i + 1, '(', ')');
         if (close > i + 1 && close <= e) {
           size_t open = i + 1;
@@ -1370,12 +1467,12 @@ static void analyze_segment_tokens(
                 d--;
               }
               else if (toks[m].punct == ',' && d == 0) {
-                analyze_bracket_content(ctx, arg_b, m);
+                analyze_bracket_content(ctx, arg_b, m, arg_hint, arg_force);
                 arg_b = m + 1;
               }
             }
           }
-          analyze_bracket_content(ctx, arg_b, close);
+          analyze_bracket_content(ctx, arg_b, close, arg_hint, arg_force);
           i = close + 1;
           continue;
         }
@@ -1402,7 +1499,13 @@ static void analyze_segment_tokens(
         has_unknown = true;
       }
       if (rx.is_call) {
-        /* Known function arguments are expression contexts of their own. */
+        /* Known function arguments are expression contexts of their own.
+         * Bare integer literals take the callee's parameter family: ES has
+         * no implicit conversions, so `_get(view, 0)` with a `uint`
+         * parameter needs `0u`. */
+        const FuncSig *sig = (rx.call_open > i) ?
+                                 sym.find_func_sig(tok_str(src, toks[i])) :
+                                 nullptr;
         size_t open = (rx.call_open > 0) ? rx.call_open : i + 1;
         if (open < e && toks[open].kind == TokKind::Punct && toks[open].punct == '(') {
           size_t close = skip_group(toks, open, '(', ')');
@@ -1410,6 +1513,7 @@ static void analyze_segment_tokens(
             close--; /* index of ')' */
             int d = 0;
             size_t arg_b = open + 1;
+            size_t arg_idx = 0;
             for (size_t m = open + 1; m < close; m++) {
               if (toks[m].kind == TokKind::Punct) {
                 if (toks[m].punct == '(' || toks[m].punct == '[') {
@@ -1419,12 +1523,21 @@ static void analyze_segment_tokens(
                   d--;
                 }
                 else if (toks[m].punct == ',' && d == 0) {
-                  analyze_bracket_content(ctx, arg_b, m);
+                  Family pf = Family::NONE;
+                  if (sig != nullptr && arg_idx < sig->params.size()) {
+                    pf = sig->params[arg_idx];
+                  }
+                  analyze_bracket_content(ctx, arg_b, m, pf);
                   arg_b = m + 1;
+                  arg_idx++;
                 }
               }
             }
-            analyze_bracket_content(ctx, arg_b, close);
+            Family pf = Family::NONE;
+            if (sig != nullptr && arg_idx < sig->params.size()) {
+              pf = sig->params[arg_idx];
+            }
+            analyze_bracket_content(ctx, arg_b, close, pf);
           }
         }
       }
@@ -1433,7 +1546,7 @@ static void analyze_segment_tokens(
       for (size_t k = i; k < rx.end && k < e; k++) {
         if (toks[k].kind == TokKind::Punct && toks[k].punct == '[') {
           size_t g = skip_group(toks, k, '[', ']');
-          analyze_bracket_content(ctx, k + 1, g - 1);
+          analyze_bracket_content(ctx, k + 1, g - 1, Family::NONE);
           k = g - 1;
         }
       }
@@ -1664,7 +1777,7 @@ static void analyze_segment_tokens(
         fam = Family::INT;
       }
       else {
-        fam = (have_context && !is_cast) ? context : Family::NONE;
+        fam = (have_context && !is_cast) ? context : fallback_ctx;
       }
       if (fam == Family::FLOAT) {
         /* GLSL ES has no hexadecimal float literal syntax: rewrite a hex
@@ -1702,7 +1815,7 @@ static void analyze_segment_tokens(
           i = std::max(rx.end, i + 1);
           continue;
         }
-        if (F == Family::UINT && rx.known && rx.fam == Family::INT && rx.is_const) {
+        if (F == Family::UINT && rx.known && rx.fam == Family::INT) {
           ctx.edits->push_back({t.pos, 0, "uint("});
           size_t end_pos = toks[std::min(rx.end, e) - 1].pos + toks[std::min(rx.end, e) - 1].len;
           ctx.edits->push_back({end_pos, 0, ")"});
@@ -1741,12 +1854,13 @@ static void analyze_segment_tokens(
 
 /* Index brackets are integer contexts of their own (the indexed value's
  * family does not apply to the index expression). */
-static void analyze_bracket_content(const SegmentCtx &ctx, size_t b, size_t e)
+static void analyze_bracket_content(
+    const SegmentCtx &ctx, size_t b, size_t e, Family fallback_ctx, bool force_context)
 {
   if (b >= e) {
     return;
   }
-  analyze_segment_tokens(ctx, b, e, Family::NONE, false);
+  analyze_segment_tokens(ctx, b, e, Family::NONE, false, fallback_ctx, force_context);
 }
 
 /* -------------------------------------------------------------------- */
@@ -1808,10 +1922,15 @@ static bool pass_literal_adaptation(const std::string &src,
           k--;
         }
         if (k >= 0 && toks[k].kind == TokKind::Ident && k + 1 < size_t(i) &&
-            toks[k + 1].kind == TokKind::Punct && toks[k + 1].punct == '(')
+            toks[k + 1].kind == TokKind::Punct && toks[k + 1].punct == '(' &&
+            !token_is(src, toks[k], "if") && !token_is(src, toks[k], "for") &&
+            !token_is(src, toks[k], "while") && !token_is(src, toks[k], "switch") &&
+            !token_is(src, toks[k], "do") && !token_is(src, toks[k], "else"))
         {
           /* After the backwards walk, k points at the function name and
-           * k+1 at its '('. */
+           * k+1 at its '('. Control-flow keywords (`if (...) {`) are not
+           * function bodies: keep the enclosing return family as the hint
+           * so `return a - N * b;` inside an `if` still re-types `N`. */
           pushed = sym.find_func(tok_str(src, toks[k]));
           is_signature = sym.has_func(tok_str(src, toks[k]));
         }
@@ -1897,10 +2016,14 @@ static bool pass_initializer_lists(const std::string &src,
       bool looks_like_decl = false;
       std::string type_name;
       bool is_struct = false;
+      bool has_array_suffix = false;
+      bool is_const_decl = false;
+      std::string decl_name;
       {
         ssize_t tj = ssize_t(i) - 1;
         /* Skip array suffixes backwards: `]` ... `[`, ending on the name. */
         while (tj >= 0 && toks[tj].kind == TokKind::Punct && toks[tj].punct == ']') {
+          has_array_suffix = true;
           int bd = 1;
           tj--;
           while (tj >= 0 && bd > 0) {
@@ -1918,6 +2041,7 @@ static bool pass_initializer_lists(const std::string &src,
         if (tj >= 1 && toks[tj].kind == TokKind::Ident &&
             !is_qualifier(tok_str(src, toks[tj])))
         {
+          decl_name = tok_str(src, toks[tj]);
           const std::string type_candidate = tok_str(src, toks[tj - 1]);
           if (is_type_keyword(type_candidate)) {
             type_name = type_candidate;
@@ -1929,6 +2053,68 @@ static bool pass_initializer_lists(const std::string &src,
             looks_like_decl = true;
             is_struct = true;
           }
+          /* `const` before the type? (const struct arrays cannot use the
+           * per-element assignment rewrite; they keep the constructor.) */
+          if (tj >= 2 && tok_str(src, toks[tj - 2]) == "const") {
+            is_const_decl = true;
+          }
+        }
+      }
+
+      if (looks_like_decl && is_struct && has_array_suffix && !is_const_decl) {
+        /* Arrays of structs: PowerVR GLSL ES rejects `Struct[](...)` array
+         * constructors ("wrong operand types: arrays of struct / struct").
+         * Rewrite the initializer into per-element assignments instead:
+         *   Struct name[N] = { a, b };
+         * -> Struct name[N]; name[0] = a; name[1] = b;
+         * (only for non-const decls; const struct arrays keep the old
+         * constructor rewrite). */
+        std::vector<std::pair<size_t, size_t>> elems;
+        {
+          int d = 0;
+          size_t es = brace_open + 1;
+          for (size_t m = brace_open + 1; m < brace_close; m++) {
+            if (toks[m].kind == TokKind::Punct) {
+              if (toks[m].punct == '(' || toks[m].punct == '[' || toks[m].punct == '{') {
+                d++;
+              }
+              else if (toks[m].punct == ')' || toks[m].punct == ']' || toks[m].punct == '}') {
+                d--;
+              }
+              else if (toks[m].punct == ',' && d == 0) {
+                if (m > es) {
+                  elems.push_back({es, m - 1});
+                }
+                es = m + 1;
+              }
+            }
+          }
+          if (brace_close > es) {
+            elems.push_back({es, brace_close - 1});
+          }
+        }
+        /* Statement-terminating ';' after the initializer. */
+        size_t semi = brace_close + 1;
+        while (semi < n && !(toks[semi].kind == TokKind::Punct && toks[semi].punct == ';')) {
+          semi++;
+        }
+        if (!elems.empty() && semi < n && !toks[brace_open].pp) {
+          std::string repl = ";";
+          for (size_t e_i = 0; e_i < elems.size(); e_i++) {
+            const size_t s = elems[e_i].first;
+            const size_t en = elems[e_i].second;
+            const size_t spos = toks[s].pos;
+            const size_t epos = toks[en].pos + toks[en].len;
+            repl += " " + decl_name + "[" + std::to_string(e_i) + "] = " +
+                    src.substr(spos, epos - spos) + ";";
+          }
+          /* Replace from '=' through ';' with the new statements. */
+          const size_t rpos = toks[i].pos;
+          const size_t rend = toks[semi].pos + toks[semi].len;
+          edits.push_back({rpos, rend - rpos, repl});
+          changed = true;
+          i = semi + 1;
+          continue;
         }
       }
 
@@ -1993,6 +2179,204 @@ static bool pass_initializer_lists(const std::string &src,
     apply_edits(r_out, std::move(edits));
   }
   return changed;
+}
+
+/* -------------------------------------------------------------------- */
+/* Pass: 1D samplers -> 2D samplers                                       */
+
+/* GLSL ES reserves `sampler1D` (and the texture does not exist). Buffer-like
+ * 1D lookups are rewritten to 2D samplers with a zeroed second coordinate:
+ *   sampler1D weight_tx;  ->  sampler2D weight_tx;
+ *   texture(weight_tx, t) ->  texture(weight_tx, float2(t, 0.0f))  */
+static bool pass_sampler1d_to_2d(const std::string &src, std::string &r_out)
+{
+  std::vector<Tok> toks;
+  tokenize(src, toks);
+  const size_t n = toks.size();
+  std::vector<Edit> edits;
+  std::vector<std::string> renamed;
+
+  auto is_1d_type = [](const Tok &t, const std::string &s) {
+    if (t.kind != TokKind::Ident) {
+      return false;
+    }
+    const std::string v = s.substr(t.pos, t.len);
+    return v == "sampler1D" || v == "isampler1D" || v == "usampler1D";
+  };
+
+  for (size_t i = 0; i < n; i++) {
+    if (is_1d_type(toks[i], src)) {
+      const std::string old = src.substr(toks[i].pos, toks[i].len);
+      std::string repl = old.substr(0, old.size() - 2) + "2D";
+      edits.push_back({toks[i].pos, toks[i].len, repl});
+      if (i + 1 < n && toks[i + 1].kind == TokKind::Ident) {
+        renamed.push_back(src.substr(toks[i + 1].pos, toks[i + 1].len));
+      }
+    }
+  }
+  if (renamed.empty()) {
+    return false;
+  }
+
+  auto is_renamed = [&](const Tok &t) {
+    if (t.kind != TokKind::Ident) {
+      return false;
+    }
+    const std::string v = src.substr(t.pos, t.len);
+    for (const std::string &r : renamed) {
+      if (r == v) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (size_t i = 0; i + 2 < n; i++) {
+    if (toks[i].kind != TokKind::Ident) {
+      continue;
+    }
+    const std::string fn = src.substr(toks[i].pos, toks[i].len);
+    if (fn != "texture" && fn != "texelFetch") {
+      continue;
+    }
+    if (!(toks[i + 1].kind == TokKind::Punct && toks[i + 1].punct == '(')) {
+      continue;
+    }
+    if (!is_renamed(toks[i + 2])) {
+      continue;
+    }
+    if (!(i + 3 < n && toks[i + 3].kind == TokKind::Punct && toks[i + 3].punct == ',')) {
+      continue;
+    }
+    /* Coordinate argument: from the token after ',' to the next top-level
+     * ',' (texelFetch) or the matching ')' (texture). */
+    size_t cs = i + 4;
+    size_t ce = cs;
+    int d = 0;
+    bool found_end = false;
+    for (size_t m = cs; m < n; m++) {
+      if (toks[m].kind == TokKind::Punct) {
+        if (toks[m].punct == '(' || toks[m].punct == '[') {
+          d++;
+        }
+        else if (toks[m].punct == ')' || toks[m].punct == ']') {
+          if (d == 0) {
+            ce = m;
+            found_end = true;
+            break;
+          }
+          d--;
+        }
+        else if (toks[m].punct == ',' && d == 0) {
+          if (fn == "texelFetch") {
+            ce = m;
+            found_end = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!found_end || ce <= cs) {
+      continue;
+    }
+    const char *open = (fn == "texture") ? "float2(" : "int2(";
+    const char *close = (fn == "texture") ? ", 0.0f)" : ", 0)";
+    edits.push_back({toks[cs].pos, 0, open});
+    edits.push_back({toks[ce].pos, 0, close});
+    i = ce;
+  }
+
+  if (edits.empty()) {
+    return false;
+  }
+  r_out = src;
+  apply_edits(r_out, std::move(edits));
+  return true;
+}
+
+/* -------------------------------------------------------------------- */
+/* Pass: compact SSBO bindings within the ES minimum maximum              */
+
+/* GLSL ES guarantees at least 8 shader storage block bindings
+ * (gl_MaxShaderStorageBlocks / MAX_COMBINED limits report 8 on mobile
+ * drivers like PowerVR). Create-infos may assign bindings beyond that
+ * (9, 10, 11 ...) which fails to compile. The GL runtime resolves the
+ * binding of each block through program introspection (GL_BUFFER_BINDING),
+ * so renumbering the source-side bindings is transparent. */
+static bool pass_ssbo_renumber(const std::string &src, std::string &r_out)
+{
+  std::vector<Tok> toks;
+  tokenize(src, toks);
+  const size_t n = toks.size();
+  struct SSBODecl {
+    size_t binding_tok;
+    long value;
+  };
+  std::vector<SSBODecl> decls;
+
+  for (size_t i = 0; i < n; i++) {
+    if (!(toks[i].kind == TokKind::Ident && token_is(src, toks[i], "layout"))) {
+      continue;
+    }
+    if (!(i + 1 < n && toks[i + 1].kind == TokKind::Punct && toks[i + 1].punct == '(')) {
+      continue;
+    }
+    size_t close = skip_group(toks, i + 1, '(', ')');
+    if (close <= i + 2) {
+      continue;
+    }
+    /* Find `binding = N` inside the layout group. */
+    size_t binding_tok = SIZE_MAX;
+    long value = -1;
+    for (size_t m = i + 2; m + 2 < close; m++) {
+      if (toks[m].kind == TokKind::Ident && token_is(src, toks[m], "binding") &&
+          toks[m + 1].kind == TokKind::Punct && toks[m + 1].punct == '=' &&
+          (toks[m + 2].kind == TokKind::Int || toks[m + 2].kind == TokKind::Uint))
+      {
+        binding_tok = m + 2;
+        value = strtol(src.substr(toks[m + 2].pos, toks[m + 2].len).c_str(), nullptr, 10);
+        break;
+      }
+    }
+    if (binding_tok == SIZE_MAX) {
+      continue;
+    }
+    /* Qualifiers between the layout group and the block keyword. */
+    size_t m = close;
+    while (m < n && toks[m].kind == TokKind::Ident &&
+           (token_is(src, toks[m], "readonly") || token_is(src, toks[m], "writeonly") ||
+            token_is(src, toks[m], "coherent") || token_is(src, toks[m], "volatile") ||
+            token_is(src, toks[m], "restrict")))
+    {
+      m++;
+    }
+    if (m < n && toks[m].kind == TokKind::Ident && token_is(src, toks[m], "buffer")) {
+      decls.push_back({binding_tok, value});
+    }
+    i = close - 1;
+  }
+
+  if (decls.empty()) {
+    return false;
+  }
+  long max_binding = 0;
+  for (const SSBODecl &d : decls) {
+    max_binding = std::max(max_binding, d.value);
+  }
+  if (max_binding < 8) {
+    return false; /* Within the ES minimum; leave untouched. */
+  }
+  std::vector<Edit> edits;
+  long next = 0;
+  char buf[16];
+  for (const SSBODecl &d : decls) {
+    snprintf(buf, sizeof(buf), "%ld", next);
+    edits.push_back({toks[d.binding_tok].pos, toks[d.binding_tok].len, buf});
+    next++;
+  }
+  r_out = src;
+  apply_edits(r_out, std::move(edits));
+  return true;
 }
 
 /* -------------------------------------------------------------------- */
@@ -2154,6 +2538,22 @@ static void patch_glsl_source_for_gles(std::string &source)
     source = std::move(out);
   }
 
+  /* 1b. Rewrite 1D samplers to 2D (GLSL ES reserves `sampler1D`). */
+  {
+    std::string out;
+    if (pass_sampler1d_to_2d(source, out)) {
+      source = std::move(out);
+    }
+  }
+
+  /* 1c. Compact storage-buffer bindings above the ES minimum maximum. */
+  {
+    std::string out;
+    if (pass_ssbo_renumber(source, out)) {
+      source = std::move(out);
+    }
+  }
+
   /* 2. Build symbol tables (pre-rewrite) and rewrite brace initializers. */
   tokenize(source, toks);
   std::vector<size_t> brace_match;
@@ -2184,6 +2584,47 @@ static void patch_glsl_source_for_gles(std::string &source)
     std::string out;
     if (pass_const_drop(source, toks, sym, out)) {
       source = std::move(out);
+    }
+  }
+
+  /* 5. Default precision for buffer samplers. GLSL ES requires a default
+   * precision declaration for every sampler type; the GL backend's patches
+   * only declare float/int. */
+  {
+    static const char *const buffer_types[] = {
+        "samplerBuffer", "isamplerBuffer", "usamplerBuffer", nullptr};
+    std::string prec;
+    for (int ti = 0; buffer_types[ti] != nullptr; ti++) {
+      if (source.find(buffer_types[ti]) != std::string::npos) {
+        prec += std::string("precision highp ") + buffer_types[ti] + ";\n";
+      }
+    }
+    if (!prec.empty()) {
+      /* Insert after the leading '#version' line (and any consecutive
+       * 'precision ...;' lines) so it precedes every use. */
+      size_t v = source.find("#version");
+      if (v != std::string::npos) {
+        size_t pos = source.find('\n', v);
+        pos = (pos == std::string::npos) ? source.size() : pos + 1;
+        while (pos < source.size()) {
+          size_t eol = source.find('\n', pos);
+          std::string line = source.substr(
+              pos, (eol == std::string::npos) ? source.size() - pos : eol - pos);
+          std::string trimmed = line;
+          size_t ns = trimmed.find_first_not_of(" \t");
+          if (ns == std::string::npos) {
+            pos = (eol == std::string::npos) ? source.size() : eol + 1;
+            continue;
+          }
+          trimmed = trimmed.substr(ns);
+          if (trimmed.rfind("precision", 0) == 0) {
+            pos = (eol == std::string::npos) ? source.size() : eol + 1;
+            continue;
+          }
+          break;
+        }
+        source.insert(pos, prec);
+      }
     }
   }
 }
