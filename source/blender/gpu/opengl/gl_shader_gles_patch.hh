@@ -46,6 +46,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -350,6 +351,54 @@ static Family family_of_gl_builtin(const std::string &s)
   return Family::NONE;
 }
 
+/* Return-type families of GLSL ES built-in functions that are unambiguous
+ * (never overloaded across scalar families). Overloadable functions such as
+ * `abs`, `min`, `max`, `clamp`, `mix` deliberately resolve to NONE so that
+ * their result never imposes a wrong family on neighboring literals. */
+static Family family_of_glsl_func(const std::string &s)
+{
+  static const char *float_funcs[] = {
+      "sin",       "cos",           "tan",      "asin",      "acos",       "atan",
+      "pow",       "exp",           "log",      "exp2",      "log2",       "sqrt",
+      "inversesqrt", "floor",       "trunc",    "round",     "roundEven",  "ceil",
+      "fract",     "mod",           "modf",     "step",      "smoothstep", "length",
+      "distance",  "dot",           "cross",    "normalize", "reflect",    "refract",
+      "faceforward", "transpose",   "determinant", "inverse", "fwidth",    "fwidthFine",
+      "fwidthCoarse", "dFdx",       "dFdy",     "dFdxFine",  "dFdxCoarse", "dFdyFine",
+      "dFdyCoarse", "interpolateAtCentroid", "interpolateAtSample", "interpolateAtOffset",
+      "intBitsToFloat", "uintBitsToFloat", "unpackUnorm2x16", "unpackSnorm2x16",
+      "unpackUnorm4x8", "unpackSnorm4x8", "unpackHalf2x16", "unpackHalf3x2",
+      "unpackSnorm3x10_1x2", "unpackUnorm3x10_1x2", "unpackInt2x16x8", "unpackUint2x16x8"};
+  static const char *uint_funcs[] = {"floatBitsToUint",
+                                      "packHalf2x16",
+                                      "packUnorm2x16",
+                                      "packSnorm2x16",
+                                      "packUnorm4x8",
+                                      "packSnorm4x8",
+                                      "packHalf3x2",
+                                      "packSnorm3x10_1x2",
+                                      "packUnorm3x10_1x2",
+                                      "packInt2x16x8",
+                                      "packUint2x16x8"};
+  static const char *int_funcs[] = {"floatBitsToInt"};
+  for (const char *f : float_funcs) {
+    if (s == f) {
+      return Family::FLOAT;
+    }
+  }
+  for (const char *f : uint_funcs) {
+    if (s == f) {
+      return Family::UINT;
+    }
+  }
+  for (const char *f : int_funcs) {
+    if (s == f) {
+      return Family::INT;
+    }
+  }
+  return Family::NONE;
+}
+
 /* -------------------------------------------------------------------- */
 /* Edits                                                                 */
 
@@ -444,6 +493,14 @@ static size_t skip_group(const std::vector<Tok> &toks, size_t i, char open, char
 struct VarInfo {
   Family fam = Family::NONE;
   std::string type_name; /* struct type name when fam == STRUCT */
+  /* Scope-aware visibility: the declarator token index and the enclosing
+   * brace pair (0 / SIZE_MAX for file scope). Without this, a parameter
+   * named like a local of another function (e.g. `float2 ofs` in a later
+   * function shadowing a `uint ofs` local) would resolve to the wrong
+   * family and make literals get the wrong suffix. */
+  size_t decl_tok = 0;
+  size_t scope_open = 0;
+  size_t scope_close = SIZE_MAX;
 };
 
 struct MemberInfo {
@@ -459,10 +516,16 @@ struct SymbolTables {
   std::vector<std::pair<std::string, Family>> consts;
   std::vector<std::string> macro_names;
 
-  const VarInfo *find_var(const std::string &name) const
+  const VarInfo *find_var(const std::string &name, size_t use_tok) const
   {
     for (size_t i = vars.size(); i-- > 0;) {
-      if (vars[i].first == name) {
+      /* `<=` (not `<`) so that a declaration's own initializer resolves the
+       * declared variable: in `for (int i = 0; i < 4; ++i)` the literal `0`
+       * would otherwise fall through to an enclosing `uint i` loop variable
+       * and take a wrong `u` suffix. */
+      if (vars[i].first == name && vars[i].second.decl_tok <= use_tok &&
+          vars[i].second.scope_open <= use_tok && use_tok <= vars[i].second.scope_close)
+      {
         return &vars[i].second;
       }
     }
@@ -542,15 +605,61 @@ static void record_var([[maybe_unused]] SymbolTables &sym,
 {
 }
 
-static void scan_symbols(const std::string &src, const std::vector<Tok> &toks, SymbolTables &sym)
+/* Map each '{' / '}' token index to its matching brace. */
+static void compute_brace_matches(const std::vector<Tok> &toks, std::vector<size_t> &r_match)
+{
+  r_match.assign(toks.size(), SIZE_MAX);
+  std::vector<size_t> stack;
+  for (size_t i = 0; i < toks.size(); i++) {
+    if (toks[i].kind == TokKind::Punct && toks[i].punct == '{') {
+      stack.push_back(i);
+    }
+    else if (toks[i].kind == TokKind::Punct && toks[i].punct == '}' && !stack.empty()) {
+      const size_t o = stack.back();
+      stack.pop_back();
+      r_match[o] = i;
+      r_match[i] = o;
+    }
+  }
+}
+
+static void scan_symbols(const std::string &src,
+                         const std::vector<Tok> &toks,
+                         const std::vector<size_t> &brace_match,
+                         SymbolTables &sym)
 {
   const size_t n = toks.size();
   size_t i = 0;
+  /* Stack of token indices of currently open braces. */
+  std::vector<size_t> scope_stack;
+
+  /* Current enclosing scope as a (open, close) brace pair. */
+  auto current_scope = [&]() -> std::pair<size_t, size_t> {
+    if (scope_stack.empty()) {
+      return {0, SIZE_MAX};
+    }
+    const size_t open = scope_stack.back();
+    return {open, brace_match[open]};
+  };
+  /* Record a variable with the current scope. */
+  auto record_scoped_var = [&](const std::string &name,
+                               Family fam,
+                               const std::string &type_name,
+                               size_t decl_tok) {
+    std::pair<size_t, size_t> sc = current_scope();
+    sym.vars.push_back({name, {fam, type_name, decl_tok, sc.first, sc.second}});
+  };
 
   while (i < n) {
     const Tok &t = toks[i];
 
     if (t.kind == TokKind::Punct) {
+      if (t.punct == '{') {
+        scope_stack.push_back(i);
+      }
+      else if (t.punct == '}' && !scope_stack.empty()) {
+        scope_stack.pop_back();
+      }
       i++;
       continue;
     }
@@ -692,14 +801,17 @@ static void scan_symbols(const std::string &src, const std::vector<Tok> &toks, S
         if (after < n && toks[after].kind == TokKind::Ident &&
             !is_qualifier(tok_str(src, toks[after])))
         {
-          sym.vars.push_back({tok_str(src, toks[after]), {Family::STRUCT, bname}});
+          record_scoped_var(tok_str(src, toks[after]), Family::STRUCT, bname, after);
         }
         /* Anonymous interface blocks expose their members at global scope;
          * record them as variables so their types resolve. Members of named
          * blocks are recorded too: duplicate names resolve to the same
          * family either way. */
-        for (const MemberInfo &mi : members) {
-          sym.vars.push_back({mi.name, {mi.fam, mi.type_name}});
+        {
+          std::pair<size_t, size_t> sc = current_scope();
+          for (const MemberInfo &mi : members) {
+            sym.vars.push_back({mi.name, {mi.fam, mi.type_name, i, sc.first, sc.second}});
+          }
         }
         i = (after > m + 1) ? after + 1 : m + 1;
         continue;
@@ -733,7 +845,10 @@ static void scan_symbols(const std::string &src, const std::vector<Tok> &toks, S
     {
       const std::string fname = tok_str(src, toks[j]);
       sym.funcs.push_back({fname, tfam});
-      /* Parse parameters. */
+      /* Parse parameters. Parameters are collected first and recorded with
+       * the function-body scope (a prototype has no body and its parameters
+       * are not recorded; the definition follows later in the source). */
+      std::vector<std::pair<std::string, VarInfo>> params;
       size_t k = j + 2;
       int parens = 1;
       while (k < n && parens > 0) {
@@ -767,20 +882,31 @@ static void scan_symbols(const std::string &src, const std::vector<Tok> &toks, S
             }
             /* `TYPE name` (sized array) or `TYPE[] name` (unsized). */
             if (m2 < n && toks[m2].kind == TokKind::Ident) {
-              sym.vars.push_back({tok_str(src, toks[m2]), {pf, ptype}});
+              params.push_back({tok_str(src, toks[m2]), {pf, ptype, m2, 0, SIZE_MAX}});
               k = m2;
             }
             else if (m < n && toks[m].kind == TokKind::Punct && toks[m].punct == '[') {
               /* Unsized array param: `TYPE[] name` — name after ']'. */
               size_t m3 = skip_group(toks, m, '[', ']');
               if (m3 < n && toks[m3].kind == TokKind::Ident) {
-                sym.vars.push_back({tok_str(src, toks[m3]), {pf, ptype}});
+                params.push_back({tok_str(src, toks[m3]), {pf, ptype, m3, 0, SIZE_MAX}});
                 k = m3;
               }
             }
           }
         }
         k++;
+      }
+      /* Function body right after the parameter list: record the parameters
+       * scoped to the body braces. */
+      if (k < n && toks[k].kind == TokKind::Punct && toks[k].punct == '{' &&
+          brace_match[k] != SIZE_MAX)
+      {
+        for (std::pair<std::string, VarInfo> &p : params) {
+          p.second.scope_open = k;
+          p.second.scope_close = brace_match[k];
+          sym.vars.push_back({p.first, p.second});
+        }
       }
       i = k;
       continue;
@@ -805,7 +931,7 @@ static void scan_symbols(const std::string &src, const std::vector<Tok> &toks, S
           (toks[k].punct == '=' || toks[k].punct == ';' || toks[k].punct == ',' ||
            toks[k].punct == ')'))
       {
-        sym.vars.push_back({vname, {tfam, type_name}});
+        record_scoped_var(vname, tfam, type_name, j2);
         /* Global constant with a pure literal initializer. */
         if (toks[k].punct == '=' && !has_brackets) {
           size_t k2 = k + 1;
@@ -875,6 +1001,21 @@ static ResolvedExpr resolve_expr(
   /* Function call? */
   if (i + 1 < n && toks[i + 1].kind == TokKind::Punct && toks[i + 1].punct == '(') {
     if (!sym.has_func(base_name)) {
+      /* GLSL ES built-in function with an unambiguous return family. */
+      Family bf = family_of_glsl_func(base_name);
+      if (bf != Family::NONE) {
+        res.is_call = true;
+        res.call_open = i + 1;
+        res.known = true;
+        res.fam = bf;
+        size_t k = skip_group(toks, i + 1, '(', ')');
+        res.end = k;
+        while (k < n && toks[k].kind == TokKind::Punct && toks[k].punct == '[') {
+          k = skip_group(toks, k, '[', ']');
+        }
+        res.end = k;
+        return res;
+      }
       /* Unknown call or a control-flow keyword (`if (...)`): do not consume
        * the parentheses so the contents stay part of the segment. */
       res.known = false;
@@ -883,6 +1024,7 @@ static ResolvedExpr resolve_expr(
     }
     Family f = sym.find_func(base_name);
     res.is_call = true;
+    res.call_open = i + 1;
     res.known = (f != Family::NONE);
     res.fam = f;
     size_t k = skip_group(toks, i + 1, '(', ')');
@@ -896,7 +1038,7 @@ static ResolvedExpr resolve_expr(
   }
 
   /* Variable, constant or builtin. */
-  const VarInfo *v = sym.find_var(base_name);
+  const VarInfo *v = sym.find_var(base_name, i);
   if (v) {
     res.fam = v->fam;
     res.type_name = v->type_name;
@@ -1293,6 +1435,43 @@ static void analyze_segment_tokens(
             }
             k--;
           }
+          /* k is the index of the token right before the matching opener
+           * (or b - 1); the opener itself is k + 1. */
+          const ssize_t opener = k + 1;
+          if (opener >= ssize_t(b) && opener < ssize_t(at)) {
+            /* Method call `base.method(...)`: resolve the whole call. */
+            if (k >= ssize_t(b) && toks[k].kind == TokKind::Punct &&
+                toks[k].punct == '.' && k - 1 >= ssize_t(b) &&
+                toks[k - 1].kind == TokKind::Ident)
+            {
+              ssize_t base = k - 1;
+              while (base - 2 >= ssize_t(b) && toks[base - 1].kind == TokKind::Punct &&
+                     toks[base - 1].punct == '.' && toks[base - 2].kind == TokKind::Ident)
+              {
+                base -= 2;
+              }
+              ResolvedExpr rx = resolve_expr(src, toks, sym, size_t(base));
+              if (rx.known) {
+                return rx.fam;
+              }
+            }
+            else if (k >= ssize_t(b) && toks[k].kind == TokKind::Ident &&
+                     !is_type_keyword(tok_str(src, toks[k])))
+            {
+              /* Function call `name(...)`: resolve to its return family. */
+              ResolvedExpr rx = resolve_expr(src, toks, sym, size_t(k));
+              if (rx.known) {
+                return rx.fam;
+              }
+            }
+            /* Parenthesized sub-expression: resolve its first operand. */
+            if (opener + 1 < ssize_t(at) && toks[opener + 1].kind == TokKind::Ident) {
+              ResolvedExpr rx = resolve_expr(src, toks, sym, size_t(opener) + 1);
+              if (rx.known && rx.end <= size_t(j)) {
+                return rx.fam;
+              }
+            }
+          }
           j = k;
           continue;
         }
@@ -1306,7 +1485,14 @@ static void analyze_segment_tokens(
         if (is_type_keyword(tok_str(src, t))) {
           return Family::NONE;
         }
-        ResolvedExpr rx = resolve_expr(src, toks, sym, j);
+        /* Walk back over a dotted chain to its base: `ViewportSize.x`. */
+        ssize_t base = j;
+        while (base - 2 >= ssize_t(b) && toks[base - 1].kind == TokKind::Punct &&
+               toks[base - 1].punct == '.' && toks[base - 2].kind == TokKind::Ident)
+        {
+          base -= 2;
+        }
+        ResolvedExpr rx = resolve_expr(src, toks, sym, size_t(base));
         return rx.known ? rx.fam : Family::NONE;
       }
       j--;
@@ -1326,7 +1512,22 @@ static void analyze_segment_tokens(
       }
       if (t.kind == TokKind::Punct) {
         if (t.punct == '(' || t.punct == '[') {
-          j = skip_group(toks, j, t.punct, (t.punct == '(') ? ')' : ']');
+          /* The group is the right operand: resolve its first token when it
+           * is a plain sub-expression (`0 + (x + y)`), or skip a call whose
+           * name has been handled before. */
+          const size_t close = skip_group(toks, j, t.punct, (t.punct == '(') ? ')' : ']');
+          if (j > b && toks[j - 1].kind == TokKind::Ident &&
+              !is_type_keyword(tok_str(src, toks[j - 1])))
+          {
+            /* Call or index handled by the ident branch before; skip. */
+          }
+          else if (close > j + 1 && toks[j + 1].kind == TokKind::Ident) {
+            ResolvedExpr rx = resolve_expr(src, toks, sym, j + 1);
+            if (rx.known && rx.end <= close) {
+              return rx.fam;
+            }
+          }
+          j = close;
           continue;
         }
         if (t.punct == '?' || t.punct == ':') {
@@ -1353,9 +1554,17 @@ static void analyze_segment_tokens(
   for (size_t q = b; q < e; q++) {
     if (toks[q].kind == TokKind::Punct) {
       const char p = toks[q].punct;
-      if (p == '<' || p == '>' || p == '!' || p == '&' || p == '|' || p == '^') {
+      if (p == '<' || p == '>' || p == '&' || p == '|' || p == '^') {
         has_comparison = true;
         break;
+      }
+      if (p == '=' || p == '!') {
+        /* Equality operators (`==`, `!=`) keep operand families too. Mixing
+         * `uint_var == 0u` is valid ES and must not be re-typed. */
+        if (q + 1 < e && toks[q + 1].kind == TokKind::Punct && toks[q + 1].punct == '=') {
+          has_comparison = true;
+          break;
+        }
       }
     }
   }
@@ -1420,7 +1629,18 @@ static void analyze_segment_tokens(
         fam = (have_context && !is_cast) ? context : Family::NONE;
       }
       if (fam == Family::FLOAT) {
-        ctx.edits->push_back({t.pos + t.len, 0, ".0"});
+        /* GLSL ES has no hexadecimal float literal syntax: rewrite a hex
+         * integer to its decimal float form (`0x2000` -> `8192.0`). */
+        const std::string lit = t.str(src);
+        if (lit.size() > 2 && lit[0] == '0' && (lit[1] == 'x' || lit[1] == 'X')) {
+          unsigned long long value = strtoull(lit.c_str() + 2, nullptr, 16);
+          char buf[32];
+          snprintf(buf, sizeof(buf), "%llu.0", (unsigned long long)value);
+          ctx.edits->push_back({t.pos, t.len, buf});
+        }
+        else {
+          ctx.edits->push_back({t.pos + t.len, 0, ".0"});
+        }
         *ctx.changed = true;
       }
       else if (fam == Family::UINT) {
@@ -1897,8 +2117,9 @@ static void patch_glsl_source_for_gles(std::string &source)
   }
 
   /* 2. Build symbol tables (pre-rewrite) and rewrite brace initializers. */
-  tokenize(source, toks);
-  scan_symbols(source, toks, sym);
+  std::vector<size_t> brace_match;
+  compute_brace_matches(toks, brace_match);
+  scan_symbols(source, toks, brace_match, sym);
   {
     std::string out;
     if (pass_initializer_lists(source, toks, sym, out)) {
@@ -1909,7 +2130,8 @@ static void patch_glsl_source_for_gles(std::string &source)
   /* 3. Rebuild symbol tables and adapt integer literals. */
   tokenize(source, toks);
   sym = SymbolTables();
-  scan_symbols(source, toks, sym);
+  compute_brace_matches(toks, brace_match);
+  scan_symbols(source, toks, brace_match, sym);
   {
     std::string out;
     if (pass_literal_adaptation(source, toks, sym, out)) {
