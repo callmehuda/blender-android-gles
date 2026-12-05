@@ -28,6 +28,11 @@
  *   forbids.
  * - The `noperspective` interpolation qualifier (reserved in GLSL ES) is
  *   stripped with word-boundary matching.
+ * - `precision highp` statements are injected for every opaque sampler, image
+ *   and atomic type used by the source. GLSL ES only defaults sampler2D and
+ *   samplerCube to lowp and gives every other opaque type no precision at all
+ *   (`'usampler2D' : No precision defined for this type`), while the desktop
+ *   sources assume full-precision resources like the MSL/Vulkan backends.
  *
  * No newline is added or removed so driver error messages keep pointing at
  * the original lines.
@@ -2504,6 +2509,22 @@ static bool pass_const_drop(const std::string &src,
 /* -------------------------------------------------------------------- */
 /* Entry point                                                           */
 
+static bool source_contains_token(const std::string &src, const std::string &token)
+{
+  const size_t len = token.size();
+  size_t p = 0;
+  while ((p = src.find(token, p)) != std::string::npos) {
+    /* Word-boundary match so 'usampler2D' does not count as 'sampler2D'. */
+    const bool left_ok = (p == 0) || !is_ident_char(src[p - 1]);
+    const bool right_ok = (p + len >= src.size()) || !is_ident_char(src[p + len]);
+    if (left_ok && right_ok) {
+      return true;
+    }
+    p += 1;
+  }
+  return false;
+}
+
 static void patch_glsl_source_for_gles(std::string &source)
 {
   std::vector<Tok> toks;
@@ -2587,16 +2608,33 @@ static void patch_glsl_source_for_gles(std::string &source)
     }
   }
 
-  /* 5. Default precision for buffer samplers. GLSL ES requires a default
-   * precision declaration for every sampler type; the GL backend's patches
-   * only declare float/int. */
+  /* 5. Default precision for opaque types. GLSL ES gives no default precision
+   * to most sampler/image types (and only lowp to sampler2D/samplerCube); a
+   * declaration using them without one is a compile error on strict drivers
+   * (e.g. `'usampler2D' : No precision defined for this type` on PowerVR).
+   * Inject `precision highp T;` for every opaque type present in the source.
+   * The list covers exactly the types valid in GLSL ES 3.2 — desktop-only
+   * types like sampler3DShadow must not be declared (verified with glslang
+   * in ESSL 3.20 mode for every entry). */
   {
-    static const char *const buffer_types[] = {
-        "samplerBuffer", "isamplerBuffer", "usamplerBuffer", nullptr};
+    static const char *const opaque_types[] = {
+        "sampler2D",       "sampler3D",       "samplerCube",
+        "sampler2DShadow", "samplerCubeShadow", "sampler2DArray",
+        "sampler2DArrayShadow", "samplerCubeArray", "samplerCubeArrayShadow",
+        "isampler2D",      "isampler3D",      "isamplerCube",
+        "isampler2DArray", "usampler2D",      "usampler3D",
+        "usamplerCube",    "usampler2DArray", "samplerBuffer",
+        "isamplerBuffer",  "usamplerBuffer",  "image2D",
+        "image3D",         "imageCube",       "imageBuffer",
+        "image2DArray",    "iimage2D",        "iimage3D",
+        "iimageCube",      "iimageBuffer",    "iimage2DArray",
+        "uimage2D",        "uimage3D",        "uimageCube",
+        "uimageBuffer",    "uimage2DArray",   "atomic_uint",
+        nullptr};
     std::string prec;
-    for (int ti = 0; buffer_types[ti] != nullptr; ti++) {
-      if (source.find(buffer_types[ti]) != std::string::npos) {
-        prec += std::string("precision highp ") + buffer_types[ti] + ";\n";
+    for (int ti = 0; opaque_types[ti] != nullptr; ti++) {
+      if (source_contains_token(source, opaque_types[ti])) {
+        prec += std::string("precision highp ") + opaque_types[ti] + ";\n";
       }
     }
     if (!prec.empty()) {
